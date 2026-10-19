@@ -18,6 +18,9 @@ log                   = "0.4"
 # in the mobile lockfile, so no new dependency is pulled in.
 serde                 = { version = "1", features = ["derive"] }
 serde_json            = "1"
+# A fresh idempotency key per send (the Mail module replays the answer of a key it already holds instead of sending
+# the message twice). Already in the lockfile through the network stack.
+uuid                  = { version = "1", features = ["v4"] }
 
 # The phone's UTC offset (the device has no zone database of its own here): `localtime_r` of the C library, which
 # Android and iOS keep in step with the zone the user chose. Already in the lockfile through the network stack.

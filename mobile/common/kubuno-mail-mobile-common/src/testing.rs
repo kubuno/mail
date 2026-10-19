@@ -18,12 +18,25 @@ const LONG_LIVED_JWT: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1L
 /// What the mock saw of one request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
+    /// The HTTP method (`GET`, `POST`).
+    pub method: String,
     /// Path and query, as sent (`/api/v1/mail/threads?folder=inbox&limit=30`).
     pub target: String,
     /// Whether the request carried a bearer token.
     pub bearer: bool,
     /// Whether it carried the device key header.
     pub device_key: bool,
+    /// The `Idempotency-Key` header, when there was one.
+    pub idempotency_key: Option<String>,
+    /// The request body (empty for a `GET`).
+    pub body: String,
+}
+
+impl Seen {
+    /// The body parsed as JSON (`Null` when it is empty or not JSON).
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.body).unwrap_or(serde_json::Value::Null)
+    }
 }
 
 /// `(status, JSON body)` the mock answers with for a request `(path, query)`.
@@ -81,15 +94,20 @@ fn handle(mut conn: TcpStream, seen: &Mutex<Vec<Seen>>, handler: &Handler) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
-    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+    let head_end = loop {
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p + 4;
+        }
         match conn.read(&mut chunk) {
             Ok(0) | Err(_) => return,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
         }
-    }
-    let head = String::from_utf8_lossy(&buf).to_string();
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
     let mut lines = head.split("\r\n");
-    let target = lines.next().unwrap_or("").split(' ').nth(1).unwrap_or("/").to_string();
+    let mut request_line = lines.next().unwrap_or("").split(' ');
+    let method = request_line.next().unwrap_or("").to_string();
+    let target = request_line.next().unwrap_or("/").to_string();
     let header = |name: &str| {
         lines.clone().find_map(|l| {
             let (k, v) = l.split_once(':')?;
@@ -98,8 +116,18 @@ fn handle(mut conn: TcpStream, seen: &Mutex<Vec<Seen>>, handler: &Handler) {
     };
     let bearer = header("authorization").is_some_and(|v| v.starts_with("Bearer "));
     let device_key = header("x-kubuno-device-key").is_some();
+    let idempotency_key = header("idempotency-key");
+    // The body: as many bytes as `Content-Length` says, some of which may already be in the buffer.
+    let wanted = header("content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    while buf.len() < head_end + wanted {
+        match conn.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let body = String::from_utf8_lossy(&buf[head_end..(head_end + wanted).min(buf.len())]).to_string();
     if let Ok(mut s) = seen.lock() {
-        s.push(Seen { target: target.clone(), bearer, device_key });
+        s.push(Seen { method, target: target.clone(), bearer, device_key, idempotency_key, body });
     }
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
     let (status, body) = if bearer { handler(path, query) } else { (401, r#"{"error":"UNAUTHORIZED"}"#.to_string()) };
@@ -107,6 +135,7 @@ fn handle(mut conn: TcpStream, seen: &Mutex<Vec<Seen>>, handler: &Handler) {
         200 => "OK",
         401 => "Unauthorized",
         404 => "Not Found",
+        422 => "Unprocessable Entity",
         _ => "Error",
     };
     let response = format!(

@@ -2,11 +2,16 @@
 <!--
   Mail · Thread reader - converted from ThreadReaderScreen.kt. Action bar (back + reply/archive/delete/unread), the
   subject, then a stack of message cards (sender avatar + name/address + date, the recipients, the text of the body).
-  The cards are data-bound: the app (lib.rs) publishes "thread_subject", "thread_status" (loading / error / older
-  messages not shown) and the "messages" list (each: initials, sender, address, date, recipients, body), and handles
-  close_thread (back arrow) and retry_thread (a tap on the status line). The body is the message's text (HTML bodies
-  are shown as their text; attachments are listed at the end of the body, their download is not wired).
-  Not wired yet (read-only pass): reply, archive, delete and mark unread (they change the mailbox).
+  The cards are data-bound; the app (lib.rs) publishes:
+    thread_subject, thread_flagged (a star beside the subject when the conversation is starred, shown by
+    Visible="{Bind thread_flagged}"), thread_has_status + thread_status (loading / error line, or the older messages
+    not shown; a tap asks for the conversation again) and the "messages" list (each: initials, avatar_bg, sender,
+    address, date, recipients, body).
+  The app handles close_thread (back arrow) and retry_thread (a tap on the status line). Opening the conversation marks
+  it read on the server (the unread styling of its row in the list clears). The body is the message's text (an HTML
+  body is shown as its text, cleaned of the Markdown marks the server's own text part carries; attachments are listed
+  at the end of the body, their download is not wired).
+  Not wired yet: reply, archive, delete and mark unread (they change the mailbox further).
   Shared vocabulary, light theme, logical px. Screen root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
@@ -27,19 +32,21 @@
   <ScrollArea Dock="Fill">
     <Stack Gap="0" Padding="0, 0, 0, 24">
 
-      <Label Text="{Bind thread_subject}" Role="Title" FontWeight="SemiBold" ForeColor="#202124"
-             Padding="16, 12, 16, 12" Overflow="Wrap"/>
+      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8" Padding="16, 12, 16, 12">
+        <Label Stack.Fill="true" Text="{Bind thread_subject}" Role="Title" FontWeight="SemiBold" ForeColor="#202124" Overflow="Wrap"/>
+        <Icon Visible="{Bind thread_flagged}" Name="Star" Size="22" ForeColor="#F9AB00"/>
+      </Stack>
       <Separator/>
 
       <!-- Loading / error line (a tap asks for the conversation again) -->
-      <Label x:Name="thread_status" OnClick="retry_thread" Text="{Bind thread_status}" Role="Body" ForeColor="#5F6368"
+      <Label x:Name="thread_status" Visible="{Bind thread_has_status}" OnClick="retry_thread" Text="{Bind thread_status}" Role="Body" ForeColor="#5F6368"
              Overflow="Wrap" TextAlign="TopCenter" Padding="16, 4, 16, 4"/>
 
       <!-- The messages, oldest first -->
       <Repeater Items="messages">
         <Stack Gap="0" Padding="16, 16, 16, 16">
           <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12">
-            <Stack CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="9999" Width="40" Height="40">
+            <Stack CrossAlign="Center" Justify="Center" BackColor="{Bind avatar_bg}" CornerRadius="9999" Width="40" Height="40">
               <Label Text="{Bind initials}" Role="Body" FontWeight="SemiBold" ForeColor="#FFFFFF"/>
             </Stack>
             <Stack Stack.Fill="true" Gap="2">

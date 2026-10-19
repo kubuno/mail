@@ -10,17 +10,29 @@ number at release time, and CI publishes that section as the GitHub Release note
 ## [Unreleased]
 
 ### Added
-- **Mobile app: read your mail from your Kubuno server (read-only first pass).** The Rust mobile app's inbox is now
+- **Mobile app: read your mail from your Kubuno server.** The Rust mobile app's inbox is now
   driven by the live Mail module instead of placeholder rows. It opens the shared sign-in when no session is stored
   (or restores the last one) and lists the inbox's conversations, newest first: sender (with the message count of a
   long conversation), subject, a preview, the date the way the web writes it (the time today, then « 12 oct. », then
-  the year), a dot for unread conversations and a « Suivi » / « PJ » mark for starred ones and ones with attachments;
+  the year), the unread, starred and attachment marks;
   older conversations load on demand and the refresh button reloads the list. Tapping a conversation opens it:
   each message shows its sender, date, recipients and the text of its body (an HTML message is shown as its text;
   attachments are listed at the end, their download is not wired). Dates follow the phone's time zone. The settings
-  screen shows who is signed in and signs out. Nothing is written to your mailbox in this pass: compose, reply,
-  send, archive, delete, star and mark read / unread (opening a conversation does not mark it read), the other
-  folders, labels, search, the HTML rendering and offline use are not wired yet.
+  screen shows who is signed in and signs out. Reply, forward, archive, delete, star, mark unread, the other
+  folders, labels, search, rich HTML rendering and offline use are not wired yet.
+- **Mobile app: write and send a message, and opening a conversation marks it read.** The pencil button of the inbox
+  opens a new message with three fields (To, Subject, Message) and the account it leaves from ("De : ..."). To takes
+  one or several addresses separated by commas, semicolons or spaces (`Name <address>` works too); each is checked,
+  and what is missing (a recipient, a subject, a message) is said under the fields instead of sending. The send goes
+  to your mailbox's `POST /send` as plain text turned into safe HTML, under an idempotency key: if the answer is
+  lost or the server refuses, the text stays on screen, the reason is shown (the server's own wording for a refusal,
+  « pas de connexion » when offline), and sending the same message again reuses its key so it can never be delivered
+  twice. A sent message returns to the inbox with « Message envoyé. » and the list reloads (a message to yourself
+  is in it). Closing the screen keeps what was typed; signing out forgets it. Opening an unread conversation tells
+  the server it was read (`POST /threads/{id}/read`): the unread styling clears at once and comes back if the server
+  could not be told. Reply, forward, attachments, drafts and rich text are not wired yet, and the message is one
+  paragraph for now (the on-screen keyboard's Enter moves to the next field; multi-line editing is a renderer
+  feature still to come).
 - **Mobile app**: the Kubuno Mail Android app now lives in this repository under `mobile/` (moved from the `kubuno/mobile` repository with its history). It builds on its own against the shared Kubuno mobile libraries published from the core (`com.kubuno.mobile:*`), and a `mobile-v<version>` tag releases its APK (workflow `mobile.yml`).
 
 - **Mail now runs on MySQL 8.4, MariaDB 12.3 and SQLite as well as PostgreSQL.** The same binary connects to
@@ -31,6 +43,18 @@ number at release time, and CI publishes that section as the GitHub Release note
 
 ### Changed
 
+- **Mobile app: unread, starred and attachments read like the web app.** The inbox rows use the renderer's new
+  binding primitives instead of workarounds: an unread conversation is in real bold (sender and subject) with a blue
+  date on a white row, a read one is regular on the web's pale blue-grey row, a starred one shows a star and one with
+  attachments a paperclip (the dot before the sender and the « Suivi » / « PJ » words are gone), and each sender's
+  avatar has the web's colour for that name (ten colours, the same hash). The reader shows the star beside the
+  subject. Empty status lines no longer leave a blank row above the list.
+- **Mobile app: HTML messages read cleanly.** A message written in the web composer or sent from the app carries a
+  plain-text part the server makes from the HTML, which leaked Markdown marks (`#`, `**`, `*`, `>`, `[1]: ...`),
+  broke every paragraph at 80 columns and drew tables with box lines. When the plain-text part looks generated that
+  way, the reader now shows the text of the HTML part instead: paragraphs run on, headings and emphasis are plain,
+  lists are `- ` lines and a table keeps each row on one line (`Juillet | 12 400`). A text part someone wrote is
+  shown as it is.
 - **The mobile app moves to Kubuno views (Rust), laid out like the desktop app.** `mobile/` is now a Cargo
   workspace: `common/kubuno-mail-mobile-common` (the app's `.kbview` screens, edited in Visual Studio),
   `android/kubuno-mail-mobile-android` (the APK - package `com.kubuno.mail`, launcher icon = the module's web logo)

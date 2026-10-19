@@ -1,12 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Mail · Inbox - converted from mail/mobile .../ui/InboxScreen.kt (+ MailApp shell). The folder's conversation list
-  with the top app bar (menu, search, refresh, settings, account) and the bottom nav (4 folders). The rows are
-  data-bound: the app (lib.rs) publishes "title", "initials" (the account's), "status", "footer" and the "threads"
-  list (each row: initials, sender, subject, snippet, date, unread_mark, flags), and handles the handlers named here
-  (open_thread, refresh, load_more, open_account). The renderer binds text only, so an unread conversation is marked
-  by a dot before its sender (unread_mark) rather than by bold text, and every avatar has the accent colour.
-  Not wired yet (read-only pass): the menu, search, the other folders (bottom nav), compose, swipe actions.
+  with the top app bar (menu, search, refresh, settings, account) and the bottom nav (4 folders).
+
+  The screen is data-bound; the app (lib.rs) publishes, with the renderer's binding primitives:
+    Root  : title, initials (the account's), has_status + status (loading / empty / error line; a tap reloads),
+            has_flash + flash (the one-time "Message envoyé" line), has_footer + footer (the way to older conversations)
+            and the "threads" list.
+    Row   : initials, avatar_bg (the avatar's colour, one of ten per sender like the web's), sender, subject, snippet,
+            date, date_color, row_bg (unread rows are white, read ones the web's pale blue-grey), and the flags
+            unread / read / flagged / has_attachments ("1" or empty).
+  An unread conversation is told by real bold (the sender and the subject are each a pair of labels, one bold shown while the
+  unread flag is set, one regular shown while the read flag is), the white row and the blue date; a starred one by a
+  star and one with attachments by a paperclip, each shown by its own Visible flag.
+
+  Handlers: open_thread, refresh, load_more, open_account, open_compose (the pencil button).
+  Not wired yet: the menu, search, the other folders (bottom nav), swipe actions.
   Shared vocabulary, light theme, logical px (~390 wide). Screen root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
@@ -52,41 +61,53 @@
   <ScrollArea Dock="Fill">
     <Stack Gap="0" Padding="0, 0, 0, 12">
 
+      <!-- The one-time confirmation after a send -->
+      <Label x:Name="flash" Visible="{Bind has_flash}" Text="{Bind flash}" Role="Body" FontWeight="SemiBold" ForeColor="#188038"
+             BackColor="#E6F4EA" Overflow="Wrap" TextAlign="TopCenter" Padding="16, 10, 16, 10"/>
+
       <!-- Loading / empty / error line (a tap reloads the list) -->
-      <Label x:Name="status" OnClick="refresh" Text="{Bind status}" Role="Body" ForeColor="#5F6368"
+      <Label x:Name="status" Visible="{Bind has_status}" OnClick="refresh" Text="{Bind status}" Role="Body" ForeColor="#5F6368"
              Overflow="Wrap" TextAlign="TopCenter" Padding="16, 4, 16, 4"/>
 
       <!-- The conversations, newest first -->
       <Repeater Items="threads">
         <Stack x:Name="thread_row" OnClick="open_thread" Direction="LeftToRight" CrossAlign="Center" Gap="12"
-               Padding="16, 10, 16, 10" BackColor="#FFFFFF">
-          <Stack CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="9999" Width="40" Height="40">
+               Padding="16, 10, 16, 10" BackColor="{Bind row_bg}">
+          <Stack CrossAlign="Center" Justify="Center" BackColor="{Bind avatar_bg}" CornerRadius="9999" Width="40" Height="40">
             <Label Text="{Bind initials}" Role="Body" FontWeight="SemiBold" ForeColor="#FFFFFF"/>
           </Stack>
           <Stack Stack.Fill="true" Gap="2">
-            <Stack Direction="LeftToRight" CrossAlign="Center">
-              <Label Text="{Bind unread_mark}" Role="Body" FontWeight="SemiBold" ForeColor="#1A73E8"/>
-              <Label Stack.Fill="true" Text="{Bind sender}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-              <Label Text="{Bind flags}" Role="Meta" ForeColor="#F9AB00" Padding="8, 0, 8, 0"/>
-              <Label Text="{Bind date}" Role="Meta" ForeColor="#5F6368"/>
+            <!-- Sender (bold when unread) and date -->
+            <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8">
+              <Label Visible="{Bind unread}" Stack.Fill="true" Text="{Bind sender}" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis"/>
+              <Label Visible="{Bind read}" Stack.Fill="true" Text="{Bind sender}" Role="Body" ForeColor="#5F6368" Overflow="Ellipsis"/>
+              <Label Text="{Bind date}" Role="Meta" ForeColor="{Bind date_color}"/>
             </Stack>
-            <Label Text="{Bind subject}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-            <Label Text="{Bind snippet}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+            <!-- Subject (bold when unread) and preview, then the paperclip and the star -->
+            <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8">
+              <Stack Stack.Fill="true" Gap="2">
+                <Label Visible="{Bind unread}" Text="{Bind subject}" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis"/>
+                <Label Visible="{Bind read}" Text="{Bind subject}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+                <Label Text="{Bind snippet}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+              </Stack>
+              <Icon Visible="{Bind has_attachments}" Name="Paperclip" Size="16" ForeColor="#80868B"/>
+              <Icon Visible="{Bind flagged}" Name="Star" Size="20" ForeColor="#F9AB00"/>
+            </Stack>
           </Stack>
         </Stack>
         <Separator/>
       </Repeater>
 
       <!-- Older conversations on demand (a tap loads the next page) -->
-      <Label x:Name="footer" OnClick="load_more" Text="{Bind footer}" Role="Body" FontWeight="SemiBold"
+      <Label x:Name="footer" Visible="{Bind has_footer}" OnClick="load_more" Text="{Bind footer}" Role="Body" FontWeight="SemiBold"
              ForeColor="#1A73E8" TextAlign="TopCenter" Overflow="Wrap" Padding="16, 14, 16, 14"/>
 
     </Stack>
   </ScrollArea>
 
-  <!-- Compose FAB (not wired yet) -->
+  <!-- Compose button (a tap opens the new message) -->
   <Panel Dock="Fill" Layout="Absolute">
-    <Stack CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="16" Elevation="Lg"
+    <Stack x:Name="compose_button" OnClick="open_compose" CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="16" Elevation="Lg"
            Width="56" Height="56" X="318" Y="548">
       <Icon Name="SquarePen" Size="24" ForeColor="#FFFFFF"/>
     </Stack>

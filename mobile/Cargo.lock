@@ -1331,6 +1331,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny-skia",
+ "uuid",
 ]
 
 [[package]]
@@ -1380,6 +1381,7 @@ dependencies = [
  "kubuno-mobile-render",
  "log",
  "ndk",
+ "ndk-context",
  "pollster",
  "raw-window-handle",
  "wgpu",

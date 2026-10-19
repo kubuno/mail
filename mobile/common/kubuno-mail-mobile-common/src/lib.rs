@@ -6,12 +6,15 @@
 //! entry points (`../android`, `../ios`) hand [`APP`] to the shared shell of their OS.
 //!
 //! This module is the view-model: it holds the app state on the UI thread, runs the real Mail server calls off it
-//! ([`net`]), and publishes the state to the data-bound screens. This first functional pass is READ-ONLY: sign in (or
-//! restore the session), list the inbox's conversations (newest first, older ones on demand), and open one to read
-//! its messages (sender, date, recipients and the text of the body; rich HTML rendering is a known hard part and not
-//! attempted). Everything that writes - compose, reply, send, archive, delete, star, mark read or unread - and the
-//! other folders, labels, search, settings and attachment download are still to be ported.
+//! ([`net`]), and publishes the state to the data-bound screens. What it does: sign in (or restore the session), list
+//! the inbox's conversations (newest first, older ones on demand, unread ones in bold, starred ones with a star), open
+//! one to read its messages (sender, date, recipients and the text of the body; rich HTML rendering is a known hard
+//! part and not attempted, the text of an HTML message is read instead) - which marks it read on the server -, and
+//! write a new plain-text message to one or more addresses and send it. Reply, forward, attachments, drafts, rich
+//! text, archive, delete, star, mark unread, the other folders, labels, search, settings and attachment download are
+//! still to be ported.
 
+mod compose;
 mod net;
 mod text;
 #[cfg(test)]
@@ -21,9 +24,10 @@ mod time;
 use std::cell::RefCell;
 
 use kubuno_mobile_account::{platform_store, spawn, ApiClient, ApiError, ErrorClass, Session};
-use kubuno_mobile_render::{post_ui, set_data, App, Scope, TapEvent};
+use kubuno_mobile_render::{input_blur, input_focus, input_set_value, input_value, post_ui, set_data, App, Scope, TapEvent};
 
-use net::{Address, MailMessage, ThreadDetail, ThreadPage, ThreadSummary};
+use compose::Draft;
+use net::{Address, MailAccount, MailMessage, ThreadDetail, ThreadPage, ThreadSummary};
 
 /// The `inbox.kbview` screen: the conversation list.
 pub const INBOX: &str = include_str!("views/inbox.kbview");
@@ -38,6 +42,7 @@ pub const THREAD: &str = include_str!("views/thread.kbview");
 
 /// Where each wired screen sits in [`VIEWS`].
 const IDX_INBOX: usize = 0;
+const IDX_COMPOSE: usize = 1;
 const IDX_SETTINGS: usize = 3;
 const IDX_THREAD: usize = 4;
 /// Where the shared sign-in screens start in [`VIEWS`].
@@ -68,6 +73,30 @@ const MAX_MESSAGES: usize = 30;
 /// The most correspondents one recipient line names before it says how many more there are.
 const MAX_RECIPIENTS_SHOWN: usize = 4;
 
+/// The `x:Name`s of the compose screen's three fields (`compose.kbview`); the app reads what was typed by them.
+const FIELD_TO: &str = "compose_to";
+const FIELD_SUBJECT: &str = "compose_subject";
+const FIELD_BODY: &str = "compose_body";
+
+/// How much of the message typed so far the compose screen reads back under the fields (the end of it: that is where
+/// the typing is).
+const PREVIEW_MAX_CHARS: usize = 600;
+
+/// The colours the data gives the screens (`ForeColor` / `BackColor` bindings).
+const DATE_UNREAD: &str = "#1A73E8";
+const DATE_READ: &str = "#80868B";
+/// An unread row is white; a read one is the web's pale blue-grey.
+const ROW_UNREAD: &str = "#FFFFFF";
+const ROW_READ: &str = "#F2F6FC";
+const SEND_READY: &str = "#1A73E8";
+const SEND_BUSY: &str = "#A8C7FA";
+const NOTICE_ERROR: &str = "#D93025";
+const NOTICE_INFO: &str = "#5F6368";
+
+/// The avatar colours, one per sender (the web's ten, in the same order).
+const AVATAR_COLORS: [&str; 10] =
+    ["#1A73E8", "#D93025", "#188038", "#E37400", "#8430CE", "#007B83", "#E52592", "#185ABC", "#137333", "#C5221F"];
+
 /// Which full-screen view is shown; the whole-screen navigation is the app's state machine (data bindings fill each
 /// screen's dynamic text and lists).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,6 +106,8 @@ enum Screen {
     Inbox,
     /// An opened conversation.
     Thread,
+    /// A new message being written.
+    Compose,
     /// The account (and the sign-out).
     Account,
 }
@@ -89,6 +120,8 @@ struct MessageView {
     /// The sender's address, shown under a name; empty when the sender has no name (the address is then the name).
     address: String,
     initials: String,
+    /// The colour of the sender's avatar.
+    avatar_bg: &'static str,
     recipients: String,
     /// The message's date, ISO-8601, formatted at publish time (it depends on "now").
     date: String,
@@ -102,6 +135,43 @@ enum Reader {
     Failed,
     /// The newest messages (at most [`MAX_MESSAGES`], oldest first) and how many older ones are not shown.
     Loaded { messages: Vec<MessageView>, hidden: usize },
+}
+
+/// The account new messages leave from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sender {
+    id: String,
+    email: String,
+}
+
+/// A send that was started: the key it was sent under and what was sent, so that trying again the same message (after
+/// a failure, or a lost answer) uses the same key and can never be delivered twice, while a changed message is a new
+/// send under a new key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Attempt {
+    key: String,
+    draft: Draft,
+    sender_id: String,
+}
+
+/// The compose screen's state (what is typed lives in the engine's fields, read by name when sending).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Compose {
+    /// The line under the fields (what is missing, the send in progress, why it failed), and whether it is an error.
+    notice: String,
+    notice_is_error: bool,
+    /// A message is on its way: the send button waits.
+    sending: bool,
+    /// The send in progress or the one that failed, kept for a retry.
+    attempt: Option<Attempt>,
+    /// The end of the message typed so far, read back under the fields.
+    body_preview: String,
+}
+
+impl Compose {
+    const fn new() -> Self {
+        Compose { notice: String::new(), notice_is_error: false, sending: false, attempt: None, body_preview: String::new() }
+    }
 }
 
 /// The app state, on the UI thread (the shell runs `setup`, the events and the rendering on one thread). Every change
@@ -131,6 +201,18 @@ struct State {
     open: Option<ThreadSummary>,
     reader: Reader,
     reader_gen: u64,
+
+    /// The account a new message leaves from, once the server has said which (`GET /accounts`); `sender_checked` is
+    /// true once it answered (so a missing sender then means the user has no active account).
+    sender: Option<Sender>,
+    sender_checked: bool,
+    sender_loading: bool,
+    /// Bumped when the account changes, so a late answer for another account's list is ignored.
+    sender_gen: u64,
+    /// The compose screen.
+    compose: Compose,
+    /// A one-time confirmation above the list ("Message envoyé."), until the user moves on.
+    flash: String,
 }
 
 impl State {
@@ -152,6 +234,12 @@ impl State {
             open: None,
             reader: Reader::Loading,
             reader_gen: 0,
+            sender: None,
+            sender_checked: false,
+            sender_loading: false,
+            sender_gen: 0,
+            compose: Compose::new(),
+            flash: String::new(),
         }
     }
 
@@ -211,26 +299,45 @@ fn row_sender(t: &ThreadSummary) -> String {
     }
 }
 
-/// One row of the conversation list.
+/// The text of a flag a view tests with `Visible="{Bind …}"`: `1` when on, empty when off (the renderer drops an element
+/// whose flag is empty, `false`, `0`, `no` or `off`, or absent).
+fn flag(on: bool) -> &'static str {
+    if on {
+        "1"
+    } else {
+        ""
+    }
+}
+
+/// The colour of the avatar of a sender, one of ten by a hash of the name shown (the web's `avatarColor`: the same
+/// hash over the UTF-16 units of the name, so a sender has the same colour here as in the web app).
+fn avatar_color(display: &str) -> &'static str {
+    let mut hash: i32 = 0;
+    for unit in display.encode_utf16() {
+        hash = hash.wrapping_mul(31).wrapping_add(i32::from(unit));
+    }
+    AVATAR_COLORS[(hash.unsigned_abs() as usize) % AVATAR_COLORS.len()]
+}
+
+/// One row of the conversation list. The conditional parts are flags (`unread`, `read`, `flagged`, `has_attachments`)
+/// the view shows or drops with `Visible`, and the colours (`avatar_bg`, `row_bg`, `date_color`) are bound too.
 fn thread_row(t: &ThreadSummary, clock: Clock) -> Scope {
     let subject = text::one_line(&t.subject);
-    let mut flags = Vec::new();
-    if t.is_starred {
-        flags.push("Suivi");
-    }
-    if t.has_attachments {
-        flags.push("PJ");
-    }
     let initials_of = if t.last_sender_name.trim().is_empty() { &t.last_sender_email } else { &t.last_sender_name };
+    let unread = t.is_unread();
     Scope::new()
         .set("initials", text::initials(initials_of))
+        .set("avatar_bg", avatar_color(initials_of))
         .set("sender", row_sender(t))
         .set("subject", if subject.is_empty() { "(sans objet)".to_string() } else { subject })
         .set("snippet", text::truncate_chars(&text::one_line(&t.snippet), 140))
         .set("date", time::fmt_row_date(&t.last_message_at, clock.now, clock.offset))
-        // The renderer binds text only, so an unread conversation is marked by a dot before the sender.
-        .set("unread_mark", if t.is_unread() { "\u{2022} " } else { "" })
-        .set("flags", flags.join(" \u{b7} "))
+        .set("date_color", if unread { DATE_UNREAD } else { DATE_READ })
+        .set("row_bg", if unread { ROW_UNREAD } else { ROW_READ })
+        .set("unread", flag(unread))
+        .set("read", flag(!unread))
+        .set("flagged", flag(t.is_starred))
+        .set("has_attachments", flag(t.has_attachments))
 }
 
 /// The recipient line of a message: `À : Camille, bob@x.org`, with the first few names then a count.
@@ -277,6 +384,7 @@ impl MessageView {
             sender: text::display_name(&m.from_name, &m.from_email),
             address: if has_name { text::one_line(&m.from_email) } else { String::new() },
             initials: text::initials(if has_name { &m.from_name } else { &m.from_email }),
+            avatar_bg: avatar_color(if has_name { &m.from_name } else { &m.from_email }),
             recipients: recipients_line(m),
             date: m.date().to_string(),
             body,
@@ -321,6 +429,7 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
                 .map(|m| {
                     Scope::new()
                         .set("initials", m.initials.clone())
+                        .set("avatar_bg", m.avatar_bg)
                         .set("sender", m.sender.clone())
                         .set("address", m.address.clone())
                         .set("date", time::fmt_message_date(&m.date, clock.now, clock.offset))
@@ -333,16 +442,32 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
     };
     // The title is the opened conversation's subject (the web shows the thread's, not a message's).
     let subject = s.open.as_ref().map(|t| text::one_line(&t.subject)).unwrap_or_default();
+    let footer = footer_text(s);
 
     Scope::new()
         .set("title", INBOX_TITLE)
         .set("initials", text::initials(&s.account_label))
+        .set("has_status", flag(!s.status.is_empty()))
         .set("status", s.status.clone())
-        .set("footer", footer_text(s))
+        .set("has_flash", flag(!s.flash.is_empty()))
+        .set("flash", s.flash.clone())
+        .set("has_footer", flag(!footer.is_empty()))
+        .set("footer", footer)
         .list("threads", s.threads.iter().map(|t| thread_row(t, clock)).collect())
         .set("thread_subject", if subject.is_empty() && s.open.is_some() { "(sans objet)".to_string() } else { subject })
+        .set("thread_flagged", flag(s.open.as_ref().is_some_and(|t| t.is_starred)))
+        .set("thread_has_status", flag(!thread_status.is_empty()))
         .set("thread_status", thread_status)
         .list("messages", messages)
+        // Compose.
+        .set("compose_has_from", flag(s.sender.is_some()))
+        .set("compose_from", s.sender.as_ref().map(|x| format!("De : {}", x.email)).unwrap_or_default())
+        .set("compose_has_status", flag(!s.compose.notice.is_empty()))
+        .set("compose_status", s.compose.notice.clone())
+        .set("compose_status_color", if s.compose.notice_is_error { NOTICE_ERROR } else { NOTICE_INFO })
+        .set("compose_send_bg", if s.compose.sending { SEND_BUSY } else { SEND_READY })
+        .set("compose_has_preview", flag(!s.compose.body_preview.is_empty()))
+        .set("compose_body_preview", s.compose.body_preview.clone())
         // Account.
         .set("account_name", s.account_label.clone())
         .set("account_email", s.account_email.clone())
@@ -368,13 +493,14 @@ fn view_index() -> usize {
         Screen::SignIn => SIGNIN_FIRST + kubuno_mobile_signin::view_index(),
         Screen::Inbox => IDX_INBOX,
         Screen::Thread => IDX_THREAD,
+        Screen::Compose => IDX_COMPOSE,
         Screen::Account => IDX_SETTINGS,
     })
 }
 
 /// Handle an event of the view on screen. While signing in, the shared sign-in handles it; otherwise this is the
 /// app's whole interaction: opening a conversation by the row tapped (`ev.item` is the row of the list's repeater),
-/// going back, reloading, loading older conversations, the account and signing out.
+/// going back, reloading, loading older conversations, writing and sending a message, the account and signing out.
 fn on_event(ev: &TapEvent) {
     if screen() == Screen::SignIn {
         kubuno_mobile_signin::handle(ev);
@@ -384,8 +510,12 @@ fn on_event(ev: &TapEvent) {
         "open_thread" => open_thread(ev.item),
         "close_thread" => close_thread(),
         "retry_thread" => retry_thread(),
-        "refresh" => load_inbox(),
+        "refresh" => refresh(),
         "load_more" => load_more(),
+        "open_compose" => open_compose(),
+        "close_compose" => close_compose(),
+        "compose_changed" => compose_changed(ev),
+        "send_mail" => send_mail(),
         "open_account" => open_account(),
         "close_account" => close_account(),
         "sign_out" => sign_out(),
@@ -394,6 +524,12 @@ fn on_event(ev: &TapEvent) {
 }
 
 // ── The conversation list ─────────────────────────────────────────────────────────────────────────────────────────
+
+/// The refresh button and a tap on the status line: reload the list (and let the last confirmation go).
+fn refresh() {
+    STATE.with(|s| s.borrow_mut().flash.clear());
+    load_inbox();
+}
 
 /// Load the inbox's newest conversations (`GET /threads?folder=inbox`): the loading line shows now (the rows already
 /// on screen stay while a reload runs); the real call runs on a worker and posts the page back, which replaces the
@@ -532,6 +668,9 @@ fn finish_thread(gen: u64, result: Result<ThreadDetail, ApiError>) {
     if STATE.with(|s| s.borrow().reader_gen) != gen {
         return; // another conversation was opened (or this one closed) meanwhile
     }
+    // Reading the conversation marks it read (the web does the same once it has loaded). Needs the session's client.
+    let api = api();
+    let mut mark_read: Option<(String, i64)> = None;
     match result {
         Ok(detail) => STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -543,11 +682,78 @@ fn finish_thread(gen: u64, result: Result<ThreadDetail, ApiError>) {
                 }
             }
             s.reader = reader_from(&detail.messages);
+            if api.is_some() {
+                let id = s.open.as_ref().map_or_else(|| detail.thread.id.clone(), |t| t.id.clone());
+                if let Some(unread) = clear_unread(&mut s, &id, detail.thread.unread_count) {
+                    mark_read = Some((id, unread));
+                }
+            }
         }),
         Err(e) if session_expired(&e) => return begin_sign_in(),
         Err(e) => {
             log::warn!("KUBUNO: conversation failed: {e}");
             STATE.with(|s| s.borrow_mut().reader = Reader::Failed);
+        }
+    }
+    publish();
+    if let (Some(api), Some((id, unread))) = (api, mark_read) {
+        dispatch_mark_read(api, id, unread);
+    }
+}
+
+// ── Marking a conversation read ─────────────────────────────────────────────────────────────────────────────────────
+
+/// Clear the unread mark of conversation `id` in the list and in the open conversation, at once, and return how many
+/// messages were unread (the larger of what the list, the open conversation and the server's fresh count say) when
+/// there was something to clear, so the server is told and a failure can bring the mark back. `None` when nothing was
+/// unread: the server is not asked.
+fn clear_unread(s: &mut State, id: &str, server_unread: i64) -> Option<i64> {
+    let mut unread = server_unread.max(0);
+    if let Some(row) = s.threads.iter_mut().find(|t| t.id == id) {
+        unread = unread.max(row.unread_count);
+        row.unread_count = 0;
+    }
+    if let Some(open) = s.open.as_mut().filter(|t| t.id == id) {
+        unread = unread.max(open.unread_count);
+        open.unread_count = 0;
+    }
+    (unread > 0).then_some(unread)
+}
+
+/// Set the unread count of conversation `id` where it is shown (the list's row and the open conversation).
+fn set_unread(s: &mut State, id: &str, unread: i64) {
+    if let Some(row) = s.threads.iter_mut().find(|t| t.id == id) {
+        row.unread_count = unread;
+    }
+    if let Some(open) = s.open.as_mut().filter(|t| t.id == id) {
+        open.unread_count = unread;
+    }
+}
+
+/// Tell the server the conversation was read (`POST /threads/{id}/read`); the answer settles the unread count.
+fn dispatch_mark_read(api: ApiClient, id: String, unread: i64) {
+    spawn(async move {
+        let result = net::mark_thread_read(&api, &id).await;
+        post_ui(move || finish_mark_read(id, unread, result));
+    });
+}
+
+/// The server's answer to a mark-read: it says how many messages are still unread (new mail may have landed meanwhile);
+/// if it could not be told, the mark comes back where the user has not moved it since, so the list never claims a
+/// conversation is read when the server holds it unread.
+fn finish_mark_read(id: String, unread_before: i64, result: Result<i64, ApiError>) {
+    match result {
+        Ok(still_unread) => STATE.with(|s| set_unread(&mut s.borrow_mut(), &id, still_unread)),
+        Err(e) if session_expired(&e) => return begin_sign_in(),
+        Err(e) => {
+            log::warn!("KUBUNO: marking the conversation read failed: {e}");
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                let cleared = s.threads.iter().find(|t| t.id == id).is_none_or(|t| t.unread_count == 0);
+                if cleared {
+                    set_unread(&mut s, &id, unread_before);
+                }
+            });
         }
     }
     publish();
@@ -563,6 +769,226 @@ fn close_thread() {
         s.screen = Screen::Inbox;
     });
     publish();
+}
+
+// ── Writing and sending a message ─────────────────────────────────────────────────────────────────────────────────────
+
+/// What the user has typed in the three compose fields (the engine keeps each field's text by its `x:Name`).
+fn typed_draft() -> Draft {
+    Draft {
+        to: input_value(FIELD_TO).unwrap_or_default(),
+        subject: input_value(FIELD_SUBJECT).unwrap_or_default(),
+        body: input_value(FIELD_BODY).unwrap_or_default(),
+    }
+}
+
+/// Empty the three fields and drop the keyboard.
+fn reset_compose_fields() {
+    for field in [FIELD_TO, FIELD_SUBJECT, FIELD_BODY] {
+        input_set_value(field, "");
+    }
+    input_blur();
+}
+
+/// Set the line under the compose fields.
+fn set_notice(text: &str, is_error: bool) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.compose.notice = text.to_string();
+        s.compose.notice_is_error = is_error;
+    });
+    publish();
+}
+
+/// The pencil button: show the compose screen, with what was typed before still in it (closing it keeps the text, a
+/// send or a sign-out empties it), the keyboard on the first field that is still empty, and the sender looked up.
+fn open_compose() {
+    let draft = typed_draft();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.flash.clear();
+        s.compose.body_preview = text::tail_chars(&draft.body, PREVIEW_MAX_CHARS);
+        s.screen = Screen::Compose;
+    });
+    if draft.to.is_empty() {
+        input_focus(FIELD_TO);
+    } else if draft.subject.is_empty() {
+        input_focus(FIELD_SUBJECT);
+    } else if draft.body.is_empty() {
+        input_focus(FIELD_BODY);
+    }
+    load_sender();
+    publish();
+}
+
+/// Back to the list. The text typed stays for the next time; a send that is on its way goes on.
+fn close_compose() {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if !s.compose.sending {
+            s.compose.notice.clear();
+        }
+        s.screen = Screen::Inbox;
+    });
+    input_blur();
+    publish();
+}
+
+/// A compose field changed (`OnTextChanged`): the line about what was missing is stale now, and the message read back
+/// under the fields follows what is typed in the body.
+fn compose_changed(ev: &TapEvent) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if !s.compose.sending && s.compose.notice_is_error {
+            s.compose.notice.clear();
+            s.compose.notice_is_error = false;
+        }
+        if ev.name.as_deref() == Some(FIELD_BODY) {
+            s.compose.body_preview = text::tail_chars(ev.text.as_deref().unwrap_or_default(), PREVIEW_MAX_CHARS);
+        }
+    });
+    publish();
+}
+
+/// Ask the server which account new messages leave from (`GET /accounts`), once per session: the compose screen shows
+/// it, and the send needs its id. Called as the session opens and again when the compose screen opens without one.
+fn load_sender() {
+    let Some(api) = api() else { return };
+    let started = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.sender.is_some() || s.sender_loading {
+            return None;
+        }
+        s.sender_loading = true;
+        Some(s.sender_gen)
+    });
+    let Some(gen) = started else { return };
+    spawn(async move {
+        let result = net::list_accounts(&api).await;
+        post_ui(move || finish_sender(gen, result));
+    });
+}
+
+fn finish_sender(gen: u64, result: Result<Vec<MailAccount>, ApiError>) {
+    if STATE.with(|s| s.borrow().sender_gen) != gen {
+        return; // the account changed meanwhile
+    }
+    match result {
+        Ok(accounts) => STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.sender_loading = false;
+            s.sender_checked = true;
+            s.sender = net::pick_sender(&accounts).map(|a| Sender { id: a.id.clone(), email: a.email_address.clone() });
+            log::info!("KUBUNO: {} mail account(s), sender: {}", accounts.len(), s.sender.is_some());
+        }),
+        Err(e) if session_expired(&e) => return begin_sign_in(),
+        Err(e) => {
+            log::warn!("KUBUNO: mail accounts failed: {e}");
+            STATE.with(|s| s.borrow_mut().sender_loading = false);
+        }
+    }
+    publish();
+}
+
+/// The send button: check what was typed, then send it from the user's account (`POST /send`, under an idempotency
+/// key) on a worker. The line under the fields says what is happening; the answer closes the screen (sent) or says
+/// why not (the text stays, a tap on the button tries again).
+fn send_mail() {
+    let draft = typed_draft();
+    let (sender, checked, sending) = STATE.with(|s| {
+        let s = s.borrow();
+        (s.sender.clone(), s.sender_checked, s.compose.sending)
+    });
+    if sending {
+        return; // one send at a time: a second tap is not a second message
+    }
+    let Some(sender) = sender else {
+        if checked {
+            return set_notice("Aucune boîte d'envoi n'est active sur ce compte.", true);
+        }
+        load_sender();
+        return set_notice("Votre boîte d'envoi n'est pas encore prête. Touchez Envoyer dans un instant.", true);
+    };
+    let mail = match compose::build(&draft, &sender.id) {
+        Ok(mail) => mail,
+        Err(e) => return set_notice(&e.message(), true),
+    };
+    let Some(api) = api() else { return };
+    // The same message tried again (it failed, or its answer was lost) keeps its key: the server then returns the first
+    // answer instead of sending a second message. Anything else is a new send under a new key.
+    let key = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let key = match &s.compose.attempt {
+            Some(a) if a.draft == draft && a.sender_id == sender.id => a.key.clone(),
+            _ => net::new_key(),
+        };
+        s.compose.attempt = Some(Attempt { key: key.clone(), draft: draft.clone(), sender_id: sender.id.clone() });
+        s.compose.sending = true;
+        s.compose.notice = "Envoi en cours…".to_string();
+        s.compose.notice_is_error = false;
+        key
+    });
+    log::info!("KUBUNO: sending a message to {} recipient(s)", mail.to.len());
+    publish();
+    spawn(async move {
+        let result = net::send_mail(&api, &mail, &key).await;
+        post_ui(move || finish_send(key, result));
+    });
+}
+
+/// The line that says why a send failed, in the app's language.
+fn send_failure_text(e: &ApiError) -> String {
+    match e {
+        // The server refused the message and says why, in its own words (a policy, an address it will not deliver to).
+        ApiError::Http { status: 422, message: Some(m), .. } if !text::one_line(m).is_empty() => {
+            text::truncate_chars(&text::one_line(m), 200)
+        }
+        ApiError::Http { status: 409, .. } => "Cet envoi est déjà en cours. Touchez Envoyer dans un instant.".to_string(),
+        ApiError::Network { maybe_sent: true, .. } => {
+            "La connexion a été interrompue : le message est peut-être parti. Touchez Envoyer pour réessayer, il ne sera pas envoyé deux fois.".to_string()
+        }
+        ApiError::Network { .. } => "Pas de connexion : le message n'est pas parti. Touchez Envoyer pour réessayer.".to_string(),
+        _ => "L'envoi a échoué. Touchez Envoyer pour réessayer.".to_string(),
+    }
+}
+
+/// The server's answer to the send under `key`. Sent: the screen closes (unless the user started another message in the
+/// meantime), the fields empty, the list reloads (a message to oneself is in it) and says « Message envoyé ». Not sent:
+/// the text stays and the line under the fields says why.
+fn finish_send(key: String, result: Result<(), ApiError>) {
+    let attempt = STATE.with(|s| s.borrow().compose.attempt.clone().filter(|a| a.key == key));
+    let Some(attempt) = attempt else { return }; // the account changed meanwhile
+    match result {
+        Ok(()) => {
+            log::info!("KUBUNO: message sent");
+            // The fields still hold what was sent unless the user has begun another message since.
+            let unchanged = typed_draft() == attempt.draft;
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.compose = Compose::new();
+                s.flash = "Message envoyé.".to_string();
+                if unchanged && s.screen == Screen::Compose {
+                    s.screen = Screen::Inbox;
+                }
+            });
+            if unchanged {
+                reset_compose_fields();
+            }
+            publish();
+            load_inbox();
+        }
+        Err(e) if session_expired(&e) => begin_sign_in(),
+        Err(e) => {
+            log::warn!("KUBUNO: send failed: {e}");
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                s.compose.sending = false;
+                s.compose.notice = send_failure_text(&e);
+                s.compose.notice_is_error = true;
+            });
+            publish();
+        }
+    }
 }
 
 // ── Account ─────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -594,6 +1020,14 @@ fn begin_sign_in() {
         s.reader = Reader::Loading;
         s.list_gen = s.list_gen.wrapping_add(1);
         s.reader_gen = s.reader_gen.wrapping_add(1);
+        // The next session may be another account: its sender is looked up again, and nothing of the last compose
+        // (a send in flight included) is answered into it.
+        s.sender = None;
+        s.sender_checked = false;
+        s.sender_loading = false;
+        s.sender_gen = s.sender_gen.wrapping_add(1);
+        s.compose = Compose::new();
+        s.flash.clear();
     });
     kubuno_mobile_signin::start("Kubuno Mail", signed_in);
 }
@@ -611,6 +1045,7 @@ fn signed_in(session: Session) {
         s.screen = Screen::Inbox;
     });
     load_inbox();
+    load_sender();
     refresh_profile();
 }
 
@@ -643,6 +1078,8 @@ fn refresh_profile() {
 
 /// Sign out: close the server session (best effort), forget the account here, back to the sign-in screens.
 fn sign_out() {
+    // What was typed belongs to the account that is leaving.
+    reset_compose_fields();
     let Some(session) = STATE.with(|s| s.borrow_mut().session.take()) else { return begin_sign_in() };
     spawn(async move {
         let result = session.sign_out(platform_store()).await;
@@ -680,14 +1117,16 @@ mod tests {
     use super::*;
     use crate::net::Attachment;
     use kubuno_mobile_account::AuthError;
+    use kubuno_mobile_render::input_focused;
     use kubuno_mobile_render::render_view;
 
     /// 2026-10-19 14:00:00 UTC, the "now" of the scope tests; the zone is UTC.
     const CLOCK: Clock = Clock { now: 1_792_418_400, offset: 0 };
 
-    /// Reset the state between tests (they share the one thread-local).
+    /// Reset the state (and the engine's typed fields) between tests (they share the one thread-local).
     fn reset() {
         STATE.with(|s| *s.borrow_mut() = State::new());
+        kubuno_mobile_render::input_clear();
     }
 
     fn state_scope() -> Scope {
@@ -751,6 +1190,7 @@ mod tests {
     #[test]
     fn the_screen_indexes_point_at_their_views() {
         assert_eq!(VIEWS[IDX_INBOX], INBOX);
+        assert_eq!(VIEWS[IDX_COMPOSE], COMPOSE);
         assert_eq!(VIEWS[IDX_SETTINGS], SETTINGS);
         assert_eq!(VIEWS[IDX_THREAD], THREAD);
         assert_eq!(VIEWS[SIGNIN_FIRST], kubuno_mobile_signin::SERVER);
@@ -780,8 +1220,10 @@ mod tests {
         assert_eq!(row.text("subject"), Some("Rapport trimestriel à valider"));
         assert_eq!(row.text("snippet"), Some("Bonjour Camille, peux-tu relire le rapport avant la réunion"));
         assert_eq!(row.text("date"), Some("09:42"), "today: the time");
-        assert_eq!(row.text("unread_mark"), Some("\u{2022} "));
-        assert_eq!(row.text("flags"), Some("Suivi \u{b7} PJ"));
+        // The conditional parts are flags the view shows or drops, and the colours are bound.
+        assert_eq!((row.text("unread"), row.text("read")), (Some("1"), Some("")));
+        assert_eq!((row.text("flagged"), row.text("has_attachments")), (Some("1"), Some("1")));
+        assert_eq!((row.text("date_color"), row.text("row_bg")), (Some(DATE_UNREAD), Some(ROW_UNREAD)));
         assert_eq!(scope.text("title"), Some("Boîte de réception"));
         assert_eq!(scope.text("initials"), Some("ZT"));
     }
@@ -800,8 +1242,9 @@ mod tests {
         assert_eq!(row.text("subject"), Some("(sans objet)"));
         assert_eq!(row.text("snippet"), Some("Ligne 1 Ligne 2"), "one line, no invisible padding");
         assert_eq!(row.text("date"), Some("2 mai"), "this year: the day and month");
-        assert_eq!(row.text("unread_mark"), Some(""));
-        assert_eq!(row.text("flags"), Some(""));
+        assert_eq!((row.text("unread"), row.text("read")), (Some(""), Some("1")));
+        assert_eq!((row.text("flagged"), row.text("has_attachments")), (Some(""), Some("")));
+        assert_eq!((row.text("date_color"), row.text("row_bg")), (Some(DATE_READ), Some(ROW_READ)));
     }
 
     #[test]
@@ -1124,14 +1567,41 @@ mod tests {
         )
     }
 
-    /// The Mail module as the core proxies it: two pages of conversations, and a conversation with two messages.
-    fn mail_server() -> testing::Mock {
-        testing::serve(|path, query| match path {
+    /// `GET /accounts` of a user with an inactive default account and an active local mailbox.
+    fn accounts_json() -> String {
+        r#"{"accounts":[
+            {"id":"acc-old","name":"Ancien","email_address":"old@kubuno.test","kind":"external","is_default":true,"is_active":false},
+            {"id":"acc-1","name":"Zoé Test","email_address":"zoe@kubuno.test","kind":"local","is_default":false,"is_active":true}]}"#
+            .to_string()
+    }
+
+    /// The Mail module as the core proxies it: two pages of conversations, a conversation with two messages, the mark-read,
+    /// the accounts and the send.
+    fn mail_routes(path: &str, query: &str) -> (u16, String) {
+        match path {
             "/api/v1/mail/threads" if query.contains("before=") => (200, threads_json(&["t3", "t4"], false, "2026-10-17T00:00:00Z")),
             "/api/v1/mail/threads" => (200, threads_json(&["t1", "t2"], true, "2026-10-18T10:00:00.5Z")),
             "/api/v1/mail/threads/t1" => (200, detail_json("t1")),
+            "/api/v1/mail/threads/t1/read" => (200, r#"{"unread_count":0}"#.to_string()),
+            "/api/v1/mail/accounts" => (200, accounts_json()),
+            "/api/v1/mail/send" => (200, r#"{"message":"Message envoyé"}"#.to_string()),
             "/api/v1/me" => (200, r#"{"user":{"id":"u-test","email":"zoe@kubuno.test","display_name":"Zoé Test","username":"zoe"}}"#.to_string()),
             _ => (404, r#"{"error":"NOT_FOUND","message":"no such route"}"#.to_string()),
+        }
+    }
+
+    fn mail_server() -> testing::Mock {
+        testing::serve(mail_routes)
+    }
+
+    /// The same module, but the first `refusals` sends are refused (422, with the reason in the server's words).
+    fn refusing_server(refusals: usize) -> testing::Mock {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        testing::serve(move |path, query| {
+            if path == "/api/v1/mail/send" && calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < refusals {
+                return (422, r#"{"error":"VALIDATION","message":"Message refusé par la politique de contenu de l'instance : pièce jointe interdite."}"#.to_string());
+            }
+            mail_routes(path, query)
         })
     }
 
@@ -1203,7 +1673,7 @@ mod tests {
         let rows = scope.items("threads").expect("threads");
         assert_eq!(rows[0].text("sender"), Some("Alice Nguyen (2)"));
         assert_eq!(rows[0].text("subject"), Some("Sujet t1"));
-        assert_eq!(rows[0].text("unread_mark"), Some("\u{2022} "));
+        assert_eq!((rows[0].text("unread"), rows[0].text("row_bg")), (Some("1"), Some(ROW_UNREAD)));
         testing::wait_until(|| STATE.with(|s| s.borrow().account_email == "zoe@kubuno.test"));
         assert_eq!(state_scope().text("account_name"), Some("Zoé Test"), "the profile was fetched through the session");
 
@@ -1236,11 +1706,23 @@ mod tests {
         assert_eq!(messages[1].text("body"), Some("Réponse en HTML"));
         assert_eq!(messages[1].text("sender"), Some("Zoé Test"));
 
+        // Reading marked it read: the row lost its unread styling at once, and the server was told.
+        let read_row = |scope: &Scope| scope.items("threads").expect("threads")[0].clone();
+        let row = read_row(&scope);
+        assert_eq!((row.text("unread"), row.text("read"), row.text("row_bg")), (Some(""), Some("1"), Some(ROW_READ)));
+        testing::wait_until(|| mock.seen().iter().any(|r| r.method == "POST"));
         close_thread();
         assert_eq!(view_index(), IDX_INBOX);
         let seen = mock.seen();
-        // The whole flow is reads: nothing but GET calls, and no call changes a conversation.
-        assert!(seen.iter().all(|r| r.target.starts_with("/api/v1/mail/threads") || r.target == "/api/v1/me"), "{seen:?}");
+        let writes: Vec<_> = seen.iter().filter(|r| r.method != "GET").collect();
+        assert_eq!(writes.len(), 1, "the only write of the whole flow is the mark-read: {seen:?}");
+        assert_eq!((writes[0].method.as_str(), writes[0].target.as_str()), ("POST", "/api/v1/mail/threads/t1/read"));
+        assert_eq!(writes[0].json(), serde_json::json!({ "is_read": true }));
+        assert!(writes[0].bearer && writes[0].device_key);
+        assert!(seen.iter().filter(|r| r.method == "GET").all(|r| {
+            r.target.starts_with("/api/v1/mail/threads") || r.target == "/api/v1/me" || r.target == "/api/v1/mail/accounts"
+        }), "{seen:?}");
+        assert_eq!(state_scope().items("threads").expect("threads")[0].text("unread"), Some(""), "the server's answer keeps it read");
     }
 
     #[test]
@@ -1258,6 +1740,565 @@ mod tests {
         testing::wait_until(|| screen() == Screen::SignIn);
         assert!(STATE.with(|s| s.borrow().threads.is_empty() && s.borrow().session.is_none()));
         assert_eq!(view_index(), SIGNIN_FIRST);
+    }
+
+    // ── Marking read ──────────────────────────────────────────────────────────────────────────────────────────────
+
+    fn unread_of(id: &str) -> Option<i64> {
+        STATE.with(|s| s.borrow().threads.iter().find(|t| t.id == id).map(|t| t.unread_count))
+    }
+
+    #[test]
+    fn clearing_the_unread_mark_reports_what_there_was_to_clear() {
+        inbox(3);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.threads[0].unread_count = 3;
+            s.threads[1].unread_count = 1;
+        });
+        open_thread(Some(0));
+        // The row and the open conversation both clear, at once; the count is what the server must be told about.
+        assert_eq!(STATE.with(|s| clear_unread(&mut s.borrow_mut(), "t0", 0)), Some(3));
+        assert_eq!(unread_of("t0"), Some(0));
+        assert_eq!(STATE.with(|s| s.borrow().open.as_ref().map(|t| t.unread_count)), Some(0));
+        assert_eq!(STATE.with(|s| clear_unread(&mut s.borrow_mut(), "t0", 0)), None, "already read: the server is not asked again");
+        assert_eq!(STATE.with(|s| clear_unread(&mut s.borrow_mut(), "t2", 0)), None, "a read conversation has nothing to mark");
+        assert_eq!(STATE.with(|s| clear_unread(&mut s.borrow_mut(), "nope", 0)), None);
+        // The conversation's own, fresher count counts too: the list was a few minutes old.
+        assert_eq!(STATE.with(|s| clear_unread(&mut s.borrow_mut(), "t2", 2)), Some(2));
+        // Another conversation is not touched.
+        assert_eq!(unread_of("t1"), Some(1));
+    }
+
+    #[test]
+    fn a_conversation_opened_without_a_session_is_not_marked_read() {
+        inbox(1);
+        STATE.with(|s| s.borrow_mut().threads[0].unread_count = 2);
+        open_thread(Some(0));
+        let gen = STATE.with(|s| s.borrow().reader_gen);
+        finish_thread(gen, Ok(ThreadDetail { thread: thread("t0", "x", "A", ""), messages: vec![message("m", "A", "a@x.org", "texte")] }));
+        assert_eq!(unread_of("t0"), Some(2), "nothing is cleared behind the server's back: with no session it could not be told");
+    }
+
+    #[test]
+    fn the_servers_answer_settles_the_mark_and_a_failure_brings_it_back() {
+        inbox(2);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.threads[0].unread_count = 2;
+            s.threads[1].unread_count = 1;
+        });
+        // Cleared at once; the server accepts: it says how many are still unread (0, or a message that landed meanwhile).
+        STATE.with(|s| clear_unread(&mut s.borrow_mut(), "t0", 0));
+        finish_mark_read("t0".into(), 2, Ok(0));
+        assert_eq!(unread_of("t0"), Some(0));
+        STATE.with(|s| clear_unread(&mut s.borrow_mut(), "t1", 0));
+        finish_mark_read("t1".into(), 1, Ok(1));
+        assert_eq!(unread_of("t1"), Some(1), "a new message came in meanwhile: still unread");
+        // The server could not be told: the mark returns.
+        STATE.with(|s| clear_unread(&mut s.borrow_mut(), "t0", 0));
+        finish_mark_read("t0".into(), 2, Err(ApiError::Network { message: "offline".into(), maybe_sent: false }));
+        assert_eq!(unread_of("t0"), Some(2));
+        assert_eq!(state_scope().items("threads").expect("threads")[0].text("unread"), Some("1"), "the row is unread again");
+        // ... unless a newer count has arrived since: it is not overwritten.
+        STATE.with(|s| s.borrow_mut().threads[0].unread_count = 1);
+        finish_mark_read("t0".into(), 2, Err(ApiError::Network { message: "offline".into(), maybe_sent: false }));
+        assert_eq!(unread_of("t0"), Some(1));
+    }
+
+    // ── Writing and sending ───────────────────────────────────────────────────────────────────────────────────────
+
+    fn tap(handler: &str) -> TapEvent {
+        TapEvent { name: None, handler: handler.to_string(), x: 0.0, y: 0.0, text: None, key: None, item: None }
+    }
+
+    fn type_message(to: &str, subject: &str, body: &str) {
+        input_set_value(FIELD_TO, to);
+        input_set_value(FIELD_SUBJECT, subject);
+        input_set_value(FIELD_BODY, body);
+    }
+
+    /// The compose screen of a signed-in user whose sender is known, against `base` (a server that is never contacted
+    /// by the tests that do not send).
+    fn composing(base: &str) {
+        inbox(0);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.session = Some(testing::test_session(base));
+            s.sender = Some(Sender { id: "acc-1".into(), email: "zoe@kubuno.test".into() });
+            s.sender_checked = true;
+        });
+        open_compose();
+    }
+
+    fn notice() -> String {
+        state_scope().text("compose_status").unwrap_or_default().to_string()
+    }
+
+    /// The sends the mock received, oldest first.
+    fn sends(mock: &testing::Mock) -> Vec<testing::Seen> {
+        mock.seen().into_iter().filter(|r| r.method == "POST" && r.target == "/api/v1/mail/send").collect()
+    }
+
+    #[test]
+    fn the_pencil_opens_the_compose_screen_on_the_first_empty_field_and_closing_keeps_the_text() {
+        inbox(2);
+        on_event(&tap("open_compose"));
+        assert_eq!(view_index(), IDX_COMPOSE);
+        assert_eq!(input_focused().as_deref(), Some(FIELD_TO), "the keyboard opens on the recipient");
+        type_message("zoe@kubuno.test", "", "");
+        on_event(&tap("close_compose"));
+        assert_eq!(view_index(), IDX_INBOX);
+        assert!(input_focused().is_none());
+        assert_eq!(STATE.with(|s| s.borrow().threads.len()), 2, "the list is as it was");
+        on_event(&tap("open_compose"));
+        assert_eq!(input_focused().as_deref(), Some(FIELD_SUBJECT), "the recipient is there: the keyboard goes to the next empty field");
+        assert_eq!(input_value(FIELD_TO).as_deref(), Some("zoe@kubuno.test"), "what was typed before is still there");
+        type_message("zoe@kubuno.test", "Sujet", "Corps");
+        on_event(&tap("close_compose"));
+        on_event(&tap("open_compose"));
+        assert!(input_focused().is_none(), "nothing left to fill: no keyboard");
+        assert_eq!(state_scope().text("compose_body_preview"), Some("Corps"), "the message typed is read back");
+    }
+
+    #[test]
+    fn a_draft_that_is_not_ready_says_what_is_missing_and_nothing_is_sent() {
+        let mock = mail_server();
+        composing(&mock.base);
+        assert_eq!(state_scope().text("compose_from"), Some("De : zoe@kubuno.test"));
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "Indiquez au moins un destinataire.");
+        assert_eq!((state_scope().text("compose_has_status"), state_scope().text("compose_status_color")), (Some("1"), Some(NOTICE_ERROR)));
+        type_message("bob@gmail", "Sujet", "Corps");
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "« bob@gmail » n'est pas une adresse valide.");
+        type_message("bob@x.org", " ", "Corps");
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "Indiquez l'objet du message.");
+        type_message("bob@x.org", "Sujet", " \n ");
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "Écrivez votre message.");
+        assert!(mock.seen().is_empty(), "nothing reached the server");
+        assert!(!STATE.with(|s| s.borrow().compose.sending));
+        // Typing in a field lets the stale line go.
+        on_event(&TapEvent { name: Some(FIELD_SUBJECT.into()), text: Some("S".into()), ..tap("compose_changed") });
+        assert_eq!(notice(), "");
+        assert_eq!(state_scope().text("compose_has_status"), Some(""));
+    }
+
+    #[test]
+    fn the_body_typed_is_read_back_by_its_end_as_it_is_typed() {
+        let mock = mail_server();
+        composing(&mock.base);
+        let changed = |name: &str, text: &str| on_event(&TapEvent { name: Some(name.into()), text: Some(text.into()), ..tap("compose_changed") });
+        changed(FIELD_BODY, "Bonjour");
+        assert_eq!((state_scope().text("compose_has_preview"), state_scope().text("compose_body_preview")), (Some("1"), Some("Bonjour")));
+        changed(FIELD_TO, "x@y.org");
+        assert_eq!(state_scope().text("compose_body_preview"), Some("Bonjour"), "another field does not touch it");
+        changed(FIELD_BODY, &"mot ".repeat(400));
+        let preview = state_scope().text("compose_body_preview").unwrap_or_default().to_string();
+        assert!(preview.starts_with('…') && preview.chars().count() <= PREVIEW_MAX_CHARS + 1, "only the end of a long message: {}", preview.chars().count());
+        changed(FIELD_BODY, "");
+        assert_eq!(state_scope().text("compose_has_preview"), Some(""));
+    }
+
+    #[test]
+    fn a_message_without_a_known_sender_asks_for_the_accounts_and_says_when_there_is_none() {
+        let _ui = testing::ui_lock();
+        reset();
+        let mock = mail_server();
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.session = Some(testing::test_session(&mock.base));
+            s.screen = Screen::Compose;
+        });
+        type_message("bob@x.org", "Sujet", "Corps");
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "Votre boîte d'envoi n'est pas encore prête. Touchez Envoyer dans un instant.");
+        // The accounts come: the default account is inactive, so the active one is the sender.
+        testing::wait_until(|| STATE.with(|s| s.borrow().sender.is_some()));
+        assert_eq!(STATE.with(|s| s.borrow().sender.clone()), Some(Sender { id: "acc-1".into(), email: "zoe@kubuno.test".into() }));
+        assert_eq!(state_scope().text("compose_from"), Some("De : zoe@kubuno.test"));
+        assert!(sends(&mock).is_empty(), "the first tap sent nothing");
+        // A user whose accounts are all inactive cannot send, and is told so.
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.sender = None;
+            s.sender_checked = true;
+        });
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "Aucune boîte d'envoi n'est active sur ce compte.");
+        assert!(sends(&mock).is_empty());
+    }
+
+    #[test]
+    fn sending_posts_the_message_under_a_key_and_returns_to_the_list() {
+        let _ui = testing::ui_lock();
+        reset();
+        let mock = mail_server();
+        signed_in(testing::test_session(&mock.base));
+        testing::wait_until(|| STATE.with(|s| s.borrow().sender.is_some() && s.borrow().threads.len() == 2));
+        on_event(&tap("open_compose"));
+        type_message("zoe@kubuno.test, Léa <lea@x.org>", "  Test   mobile ", "Bonjour & merci <b>gras</b>\n\nÀ bientôt");
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "Envoi en cours…");
+        assert_eq!(state_scope().text("compose_send_bg"), Some(SEND_BUSY), "the button waits");
+        on_event(&tap("send_mail")); // a second tap while it is on its way is not a second message
+        testing::wait_until(|| screen() == Screen::Inbox);
+        let scope = state_scope();
+        assert_eq!((scope.text("has_flash"), scope.text("flash")), (Some("1"), Some("Message envoyé.")));
+        assert_eq!(typed_draft(), Draft::default(), "the fields are empty again");
+        assert_eq!(STATE.with(|s| s.borrow().compose.clone()), Compose::new());
+        // The list is reloaded: a message to oneself is in it.
+        testing::wait_until(|| mock.seen().iter().filter(|r| r.target.starts_with("/api/v1/mail/threads?")).count() >= 2);
+        testing::wait_until(|| state_scope().text("status") == Some(""));
+
+        let all = sends(&mock);
+        assert_eq!(all.len(), 1, "one message sent, not two");
+        let key = all[0].idempotency_key.clone().expect("an Idempotency-Key");
+        assert!(key.len() >= 32, "a UUID: {key}");
+        assert_eq!(
+            all[0].json(),
+            serde_json::json!({
+                "account_id": "acc-1",
+                "to_addresses": [ { "name": null, "email": "zoe@kubuno.test" }, { "name": "Léa", "email": "lea@x.org" } ],
+                "subject": "Test mobile",
+                "body_html": "<p>Bonjour &amp; merci &lt;b&gt;gras&lt;/b&gt;</p><p>À bientôt</p>",
+            })
+        );
+        assert!(all[0].bearer && all[0].device_key, "authenticated, with the device key");
+        // Tapping the refresh line lets the confirmation go.
+        on_event(&tap("refresh"));
+        assert_eq!(state_scope().text("has_flash"), Some(""));
+        testing::wait_until(|| state_scope().text("status") == Some(""));
+    }
+
+    #[test]
+    fn a_refused_send_keeps_the_text_and_sending_the_same_message_again_reuses_its_key() {
+        let _ui = testing::ui_lock();
+        reset();
+        let mock = refusing_server(1);
+        signed_in(testing::test_session(&mock.base));
+        testing::wait_until(|| STATE.with(|s| s.borrow().sender.is_some() && s.borrow().threads.len() == 2));
+        on_event(&tap("open_compose"));
+        type_message("bob@x.org", "Sujet", "Corps");
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| !STATE.with(|s| s.borrow().compose.sending));
+        assert_eq!(screen(), Screen::Compose, "refused: the screen stays");
+        assert!(notice().starts_with("Message refusé par la politique de contenu"), "the server's reason is shown: {}", notice());
+        let scope = state_scope();
+        assert_eq!((scope.text("compose_status_color"), scope.text("compose_send_bg")), (Some(NOTICE_ERROR), Some(SEND_READY)));
+        assert_eq!(typed_draft(), Draft { to: "bob@x.org".into(), subject: "Sujet".into(), body: "Corps".into() }, "the text is still there");
+        // The same message again (a tap on Send): same key, so the server can never deliver it twice.
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| screen() == Screen::Inbox);
+        let all = sends(&mock);
+        assert_eq!(all.len(), 2);
+        assert!(all[0].idempotency_key.is_some());
+        assert_eq!(all[0].idempotency_key, all[1].idempotency_key);
+        testing::wait_until(|| state_scope().text("status") == Some(""));
+    }
+
+    #[test]
+    fn a_changed_message_is_a_new_send_under_a_new_key() {
+        let _ui = testing::ui_lock();
+        reset();
+        let mock = refusing_server(2);
+        signed_in(testing::test_session(&mock.base));
+        testing::wait_until(|| STATE.with(|s| s.borrow().sender.is_some() && s.borrow().threads.len() == 2));
+        on_event(&tap("open_compose"));
+        type_message("bob@x.org", "Sujet", "Corps");
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| !STATE.with(|s| s.borrow().compose.sending));
+        input_set_value(FIELD_BODY, "Corps corrigé");
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| !STATE.with(|s| s.borrow().compose.sending));
+        let all = sends(&mock);
+        assert_eq!(all.len(), 2);
+        assert_ne!(all[0].idempotency_key, all[1].idempotency_key, "the message changed: it is another send");
+        // Now the second message goes through, under its own key.
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| screen() == Screen::Inbox);
+        let all = sends(&mock);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[1].idempotency_key, all[2].idempotency_key);
+        assert_eq!(all[2].json()["body_html"], "<p>Corps corrigé</p>");
+        testing::wait_until(|| state_scope().text("status") == Some(""));
+    }
+
+    /// Pretend a send under `key` is on its way for what is typed.
+    fn arm_send(key: &str) {
+        let draft = typed_draft();
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.compose.attempt = Some(Attempt { key: key.into(), draft, sender_id: "acc-1".into() });
+            s.compose.sending = true;
+        });
+    }
+
+    #[test]
+    fn a_lost_connection_a_late_answer_or_an_ended_session_while_sending() {
+        let mock = mail_server();
+        composing(&mock.base);
+        type_message("bob@x.org", "Sujet", "Corps");
+        // The answer may have been lost: the message may have left. Say so, keep the text and the key for the retry.
+        arm_send("k1");
+        finish_send("k1".into(), Err(ApiError::Network { message: "reset".into(), maybe_sent: true }));
+        assert!(notice().contains("peut-être parti") && notice().contains("pas envoyé deux fois"), "{}", notice());
+        assert!(!STATE.with(|s| s.borrow().compose.sending));
+        assert_eq!(STATE.with(|s| s.borrow().compose.attempt.as_ref().map(|a| a.key.clone())).as_deref(), Some("k1"));
+        // No connection at all: it did not leave.
+        arm_send("k2");
+        finish_send("k2".into(), Err(ApiError::Network { message: "refused".into(), maybe_sent: false }));
+        assert!(notice().starts_with("Pas de connexion"), "{}", notice());
+        // Any other failure.
+        arm_send("k3");
+        finish_send("k3".into(), Err(ApiError::Http { status: 500, code: None, message: None, retry_after: None, body: None }));
+        assert!(notice().starts_with("L'envoi a échoué"), "{}", notice());
+        // The same message is being sent already (the key is held): wait.
+        arm_send("k4");
+        finish_send("k4".into(), Err(ApiError::Http { status: 409, code: Some("CONFLICT".into()), message: None, retry_after: None, body: None }));
+        assert!(notice().contains("déjà en cours"), "{}", notice());
+        // An answer for a send that is no longer the pending one is ignored.
+        finish_send("old".into(), Ok(()));
+        assert_eq!(screen(), Screen::Compose);
+        assert_eq!(state_scope().text("has_flash"), Some(""));
+        assert_eq!(typed_draft().body, "Corps");
+        // The session ended while sending: back to the sign-in.
+        arm_send("k5");
+        finish_send("k5".into(), Err(ApiError::Auth(AuthError::SessionExpired)));
+        assert_eq!(screen(), Screen::SignIn);
+        assert_eq!(STATE.with(|s| (s.borrow().sender.clone(), s.borrow().compose.clone())), (None, Compose::new()), "nothing of the old session stays");
+    }
+
+    #[test]
+    fn a_message_that_was_sent_does_not_wipe_the_one_being_written_next() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        composing(&mock.base);
+        type_message("bob@x.org", "Sujet", "Corps");
+        arm_send("k1");
+        // The user closed the screen and began another message before the answer came.
+        type_message("lea@x.org", "Autre", "Autre corps");
+        finish_send("k1".into(), Ok(()));
+        assert_eq!(screen(), Screen::Compose, "the new message keeps the screen");
+        assert_eq!(typed_draft(), Draft { to: "lea@x.org".into(), subject: "Autre".into(), body: "Autre corps".into() });
+        assert_eq!(state_scope().text("flash"), Some("Message envoyé."));
+        assert!(!STATE.with(|s| s.borrow().compose.sending));
+        testing::wait_until(|| state_scope().text("status") == Some(""));
+        // When the fields still hold what was sent, the screen closes and they empty.
+        type_message("bob@x.org", "Sujet", "Corps");
+        arm_send("k2");
+        finish_send("k2".into(), Ok(()));
+        assert_eq!(screen(), Screen::Inbox);
+        assert_eq!(typed_draft(), Draft::default());
+        testing::wait_until(|| state_scope().text("status") == Some(""));
+    }
+
+    #[test]
+    fn signing_out_forgets_the_sender_the_draft_and_a_late_account_list() {
+        let mock = mail_server();
+        composing(&mock.base);
+        type_message("bob@x.org", "Sujet", "Corps");
+        let gen = STATE.with(|s| s.borrow().sender_gen);
+        begin_sign_in();
+        assert_eq!(STATE.with(|s| (s.borrow().sender.clone(), s.borrow().sender_checked)), (None, false));
+        // An account list that was on its way for the old session is dropped.
+        finish_sender(gen, Ok(vec![MailAccount { id: "acc-9".into(), email_address: "old@x.org".into(), is_active: true, ..MailAccount::default() }]));
+        assert_eq!(STATE.with(|s| s.borrow().sender.clone()), None);
+        sign_out();
+        assert_eq!(typed_draft(), Draft::default(), "what was typed belongs to the account that left");
+    }
+
+    #[test]
+    fn typing_in_the_compose_fields_reaches_the_app_through_the_engine() {
+        use kubuno_mobile_render::{input_key, register_input_fields, InputKey};
+        let mock = mail_server();
+        composing(&mock.base);
+        register_input_fields(&kubuno_mobile_render::view_hits(COMPOSE, 1080, 2340, None, None));
+        input_focus(FIELD_TO);
+        assert_eq!(input_key(InputKey::Text("zoe@kubuno.test".into())).len(), 1);
+        // Enter walks To -> Subject -> Message, then closes the keyboard (the fields have no OnKeyDown).
+        assert!(input_key(InputKey::Enter).is_empty());
+        assert_eq!(input_focused().as_deref(), Some(FIELD_SUBJECT));
+        input_key(InputKey::Text("Sujet".into()));
+        input_key(InputKey::Enter);
+        assert_eq!(input_focused().as_deref(), Some(FIELD_BODY));
+        let events = input_key(InputKey::Text("Bonjour".into()));
+        assert_eq!((events[0].handler.as_str(), events[0].name.as_deref(), events[0].text.as_deref()), ("compose_changed", Some(FIELD_BODY), Some("Bonjour")));
+        on_event(&events[0]);
+        assert_eq!(state_scope().text("compose_body_preview"), Some("Bonjour"));
+        input_key(InputKey::Enter);
+        assert!(input_focused().is_none());
+        assert_eq!(typed_draft(), Draft { to: "zoe@kubuno.test".into(), subject: "Sujet".into(), body: "Bonjour".into() });
+        // The fields cap what is typed, as the checks do.
+        for (name, cap) in [(FIELD_TO, compose::MAX_TO_CHARS), (FIELD_SUBJECT, compose::MAX_SUBJECT_CHARS), (FIELD_BODY, compose::MAX_BODY_CHARS)] {
+            assert!(COMPOSE.contains(&format!(r#"x:Name="{name}""#)) && COMPOSE.contains(&format!(r#"MaxLength="{cap}""#)), "{name}");
+        }
+    }
+
+    // ── The binding primitives, with the real renderer ───────────────────────────────────────────────────────────
+
+    /// How many pixels of `pm` are exactly the opaque colour `#RRGGBB`.
+    fn pixels_of(pm: &kubuno_mobile_render::tiny_skia::Pixmap, hex: &str) -> usize {
+        let v = u32::from_str_radix(&hex[1..], 16).expect("hex");
+        let (r, g, b) = ((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        pm.pixels().iter().filter(|p| (p.red(), p.green(), p.blue(), p.alpha()) == (r, g, b, 255)).count()
+    }
+
+    fn render(view: &str) -> kubuno_mobile_render::tiny_skia::Pixmap {
+        set_data(state_scope());
+        render_view(view, 1080, 2340, None, None).expect("render")
+    }
+
+    fn row(id: &str, who: &str, unread: bool, starred: bool, attachment: bool) -> ThreadSummary {
+        let mut t = thread(id, "Sujet", who, "2026-10-19T09:42:00Z");
+        t.unread_count = i64::from(unread);
+        t.is_starred = starred;
+        t.has_attachments = attachment;
+        t
+    }
+
+    fn list_of(rows: Vec<ThreadSummary>) {
+        inbox(0);
+        STATE.with(|s| s.borrow_mut().threads = rows);
+    }
+
+    #[test]
+    fn the_star_and_the_paperclip_are_there_only_for_the_rows_that_have_them() {
+        list_of(vec![row("a", "Alice Nguyen", true, false, false), row("b", "Alice Nguyen", true, false, false)]);
+        let none = render(INBOX);
+        assert_eq!(pixels_of(&none, "#F9AB00"), 0, "no star");
+        assert_eq!(pixels_of(&none, "#80868B"), 0, "no paperclip");
+        list_of(vec![row("a", "Alice Nguyen", true, true, true), row("b", "Alice Nguyen", true, false, false)]);
+        let one = render(INBOX);
+        let stars = pixels_of(&one, "#F9AB00");
+        assert!(stars > 100, "the starred row has its star: {stars}");
+        assert!(pixels_of(&one, "#80868B") > 20, "and its paperclip");
+        list_of(vec![row("a", "Alice Nguyen", true, true, false), row("b", "Alice Nguyen", true, true, false)]);
+        let two = pixels_of(&render(INBOX), "#F9AB00");
+        assert!(two > stars + stars / 2 && two < stars * 3, "one star per starred row: {stars} then {two}");
+        assert_eq!(pixels_of(&render(INBOX), "#80868B"), 0, "no attachment: no paperclip");
+    }
+
+    #[test]
+    fn the_read_rows_are_tinted_and_the_unread_ones_are_white() {
+        list_of(vec![row("a", "Alice Nguyen", true, false, false), row("b", "Alice Nguyen", true, false, false)]);
+        assert_eq!(pixels_of(&render(INBOX), ROW_READ), 0, "all unread: no tinted row");
+        list_of(vec![row("a", "Alice Nguyen", false, false, false), row("b", "Alice Nguyen", true, false, false)]);
+        let one = pixels_of(&render(INBOX), ROW_READ);
+        assert!(one > 100_000, "one read row, a band the width of the screen: {one}");
+        list_of(vec![row("a", "Alice Nguyen", false, false, false), row("b", "Alice Nguyen", false, false, false)]);
+        let two = pixels_of(&render(INBOX), ROW_READ);
+        assert!(two > one + one / 2, "two read rows: {one} then {two}");
+    }
+
+    #[test]
+    fn an_avatar_has_the_colour_the_web_gives_its_sender() {
+        // Values taken from the web client's `avatarColor` (mail-app/helpers.ts) for the same names.
+        for (name, web) in [
+            ("Alice Nguyen", "#1A73E8"),
+            ("Support Kubuno", "#D93025"),
+            ("Léa Rousseau", "#007B83"),
+            ("Thomas Petit", "#188038"),
+            ("Marc Dubois", "#185ABC"),
+            ("Éloïse", "#C5221F"),
+            ("😀 Smile", "#185ABC"),
+            ("zzandroid2@kubuno.local", "#1A73E8"),
+            ("", "#1A73E8"),
+        ] {
+            assert_eq!(avatar_color(name), web, "{name:?}");
+        }
+        // And it reaches the pixels, in the list and in the reader.
+        list_of(vec![row("a", "Support Kubuno", false, false, false), row("b", "Léa Rousseau", false, false, false), row("c", "Thomas Petit", false, false, false)]);
+        let list = render(INBOX);
+        for web in ["#D93025", "#007B83", "#188038"] {
+            assert!(pixels_of(&list, web) > 1000, "{web}");
+        }
+        inbox(1);
+        open_thread(Some(0));
+        let mut m = message("m1", "Support Kubuno", "support@kubuno.local", "texte");
+        m.received_at = "2026-10-19T09:42:00Z".into();
+        let gen = STATE.with(|s| s.borrow().reader_gen);
+        finish_thread(gen, Ok(ThreadDetail { thread: thread("t0", "x", "A", ""), messages: vec![m] }));
+        assert!(pixels_of(&render(THREAD), "#D93025") > 1000, "the message's avatar in the reader");
+    }
+
+    #[test]
+    fn the_send_button_is_paler_while_a_message_is_on_its_way() {
+        let mock = mail_server();
+        composing(&mock.base);
+        assert!(pixels_of(&render(COMPOSE), SEND_READY) > 1000);
+        assert_eq!(pixels_of(&render(COMPOSE), SEND_BUSY), 0);
+        type_message("bob@x.org", "Sujet", "Corps");
+        arm_send("k1");
+        let busy = render(COMPOSE);
+        assert!(pixels_of(&busy, SEND_BUSY) > 1000, "the button is pale");
+        assert!(pixels_of(&busy, SEND_READY) < 500, "only the caret of the focused field is that blue");
+    }
+
+    #[test]
+    fn a_starred_conversation_shows_its_star_in_the_reader() {
+        inbox(1);
+        STATE.with(|s| s.borrow_mut().threads[0].is_starred = true);
+        open_thread(Some(0));
+        assert_eq!(state_scope().text("thread_flagged"), Some("1"));
+        assert!(pixels_of(&render(THREAD), "#F9AB00") > 100);
+        STATE.with(|s| {
+            if let Some(t) = s.borrow_mut().open.as_mut() {
+                t.is_starred = false;
+            }
+        });
+        assert_eq!(pixels_of(&render(THREAD), "#F9AB00"), 0);
+    }
+
+    #[test]
+    fn the_empty_status_lines_are_dropped_not_left_as_blank_rows() {
+        list_of(Vec::new());
+        STATE.with(|s| s.borrow_mut().status = String::new());
+        let scope = state_scope();
+        assert_eq!((scope.text("has_status"), scope.text("has_flash"), scope.text("has_footer")), (Some(""), Some(""), Some("")));
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.status = "Chargement…".into();
+            s.flash = "Message envoyé.".into();
+        });
+        let scope = state_scope();
+        assert_eq!((scope.text("has_status"), scope.text("has_flash")), (Some("1"), Some("1")));
+        // The status line takes no space when it is empty: the first row sits higher.
+        let first_row_y = |scope: Scope| {
+            set_data(scope);
+            kubuno_mobile_render::view_hits(INBOX, 1080, 2340, None, None).iter().filter(|h| h.name.as_deref() == Some("thread_row")).map(|h| h.rect.y).fold(f32::MAX, f32::min)
+        };
+        list_of(vec![row("a", "Alice Nguyen", false, false, false)]);
+        let without = first_row_y(state_scope());
+        STATE.with(|s| s.borrow_mut().status = "Actualisation…".into());
+        let with = first_row_y(state_scope());
+        assert!(with > without, "a line above the rows pushes them down ({without} then {with}), none leaves them where they were");
+    }
+
+    #[test]
+    fn the_views_hold_only_the_lists_repeater_and_declare_what_the_app_relies_on() {
+        // The conditionals are Visible flags: the only Repeaters are the lists themselves.
+        assert_eq!(INBOX.matches("<Repeater").count(), 1);
+        assert_eq!(THREAD.matches("<Repeater").count(), 1);
+        assert_eq!(COMPOSE.matches("<Repeater").count(), 0);
+        // The real star and paperclip, and the unread styling: a pair of labels each for the sender and the subject, one
+        // bold for an unread conversation and one regular for a read one, plus the bound colours.
+        for binding in [r#"Visible="{Bind flagged}""#, r#"Visible="{Bind has_attachments}""#, r#"BackColor="{Bind row_bg}""#, r#"BackColor="{Bind avatar_bg}""#, r#"ForeColor="{Bind date_color}""#] {
+            assert_eq!(INBOX.matches(binding).count(), 1, "{binding}");
+        }
+        assert_eq!(INBOX.matches(r#"Visible="{Bind unread}""#).count(), 2, "the sender and the subject, bold");
+        assert_eq!(INBOX.matches(r#"Visible="{Bind read}""#).count(), 2, "the sender and the subject, regular");
+        assert!(!INBOX.contains("unread_mark") && !INBOX.contains("{Bind flags}"), "no more dot or « Suivi » text");
+        // The handlers the app answers.
+        for (view, handler) in [
+            (INBOX, "open_thread"), (INBOX, "refresh"), (INBOX, "load_more"), (INBOX, "open_account"), (INBOX, "open_compose"),
+            (THREAD, "close_thread"), (THREAD, "retry_thread"),
+            (COMPOSE, "close_compose"), (COMPOSE, "send_mail"), (COMPOSE, "compose_changed"),
+        ] {
+            assert!(view.contains(&format!(r#"="{handler}""#)), "{handler}");
+        }
     }
 
     /// Render the wired screens with sample data to PNG files, to look at the layout without a device:
@@ -1325,6 +2366,43 @@ mod tests {
             s.account_server = "dev.kubuno.com".into();
         });
         shot("settings", SETTINGS);
+        // The rich HTML message, as the old reader showed the server's text part and as the new one reads it.
+        use crate::text::tests::{RICH_HTML, RICH_PLAIN};
+        let reader_of = |plain: Option<&str>, html: Option<&str>| {
+            inbox(1);
+            open_thread(Some(0));
+            let mut m = message("m1", "Support Kubuno", "support@kubuno.local", "");
+            m.body_text = plain.map(str::to_string);
+            m.body_html = html.map(str::to_string);
+            m.received_at = iso(3600);
+            let gen = STATE.with(|s| s.borrow().reader_gen);
+            finish_thread(gen, Ok(ThreadDetail { thread: thread("t0", "Rapport trimestriel", "Support Kubuno", &iso(3600)), messages: vec![m] }));
+        };
+        // Before: the text part alone (what the reader showed). After: with the HTML part beside it.
+        reader_of(Some(&text::tidy(RICH_PLAIN)), None);
+        shot("html-before", THREAD);
+        reader_of(Some(RICH_PLAIN), Some(RICH_HTML));
+        shot("html-after", THREAD);
+        // The compose screen: empty and focused, typed, and refused.
+        inbox(0);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.sender = Some(Sender { id: "acc-1".into(), email: "zoe@kubuno.local".into() });
+            s.screen = Screen::Compose;
+        });
+        input_focus(FIELD_TO);
+        shot("compose-empty", COMPOSE);
+        type_message("alice.nguyen@kubuno.com, bob@exemple.org", "Re: Rapport trimestriel", "Bonjour Alice, voici mes remarques sur le rapport : dans l'ensemble c'est très clair, j'ai juste quelques suggestions sur la section des perspectives.");
+        STATE.with(|s| s.borrow_mut().compose.body_preview = text::tail_chars(&typed_draft().body, PREVIEW_MAX_CHARS));
+        input_focus(FIELD_BODY);
+        shot("compose-typed", COMPOSE);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.compose.notice = "Indiquez l'objet du message.".into();
+            s.compose.notice_is_error = true;
+        });
+        shot("compose-error", COMPOSE);
+        kubuno_mobile_render::input_clear();
     }
 
     /// An ISO-8601 UTC timestamp for an epoch second (for the sample data of the PNG test).

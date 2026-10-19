@@ -24,14 +24,14 @@ In Visual Studio the projects are in the module's solution, under `Mobile/Common
 
 This app is the Visual Studio (Kubuno views) migration of the module's Kotlin/Jetpack Compose app, which lived in
 `mobile/` before this layout and stays in the git history as the functional reference. The screens are converted,
-and the **read-only core flow** is wired to the live Mail server (`common/.../src/lib.rs` = the view-model,
+and the **core read flow and the first writes** are wired to the live Mail server (`common/.../src/lib.rs` = the view-model,
 `net.rs` = the typed server calls, `text.rs` / `time.rs` = the text and date formatting): sign-in / restored
 session, the inbox's conversations (newest first, older ones on demand), and opening a conversation to read its
-messages (sender, date, recipients, and the text of the body; an HTML body is shown as its text).
+messages (sender, date, recipients, and the text of the body; an HTML message is read as its text, cleaned of the Markdown marks of the server's own text part). Opening a conversation marks it read, and a new plain-text message can be written (To, Subject, Message) and sent (`compose.rs` = the checks, `net.rs` = `POST /send` under an idempotency key). The screens use the renderer's binding primitives (`Visible`, bound `BackColor` / `ForeColor`).
 
-Still to be migrated from the Kotlin app: every write (compose, reply, send, archive, delete, star, mark read /
-unread), the other folders, labels, search, settings, attachment download, the HTML rendering, offline / delta
-sync and notifications.
+Still to be migrated from the Kotlin app: reply, forward, attachments, drafts, rich text, archive, delete, star and
+mark unread, the other folders, labels, search, settings, attachment download, rich HTML rendering, offline / delta
+sync and notifications. The renderer has no multi-line text field yet, so a message is one paragraph for now.
 
 ## Build
 

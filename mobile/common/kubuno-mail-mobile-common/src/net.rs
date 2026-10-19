@@ -7,14 +7,22 @@
 //! ([`ThreadSummary`], [`MailMessage`]); the parsing is unit-tested off-device.
 //!
 //! The mailbox is organised in **conversations** (threads), not in flat messages: the list is a page of threads, and
-//! opening one returns the thread with its messages. This pass is read-only: no call here changes anything on the
-//! server (in particular opening a conversation does not mark it read; the server's `GET` does not either).
+//! opening one returns the thread with its messages. Reading changes nothing on the server (in particular the
+//! server's `GET` of a conversation does not mark it read); the two writes of the app are separate calls: sending a
+//! new message ([`send_mail`]) and marking a conversation read ([`mark_thread_read`]).
 
 use kubuno_mobile_account::{ApiClient, ApiError, ApiRequest};
 use serde::{Deserialize, Deserializer};
+use serde_json::{json, Value};
 
 /// The conversations endpoint, under the server base URL (the core proxies the module at `/api/v1/mail/`).
 const THREADS: &str = "/api/v1/mail/threads";
+
+/// The user's mail accounts (a hosted mailbox is an account of kind `local`).
+const ACCOUNTS: &str = "/api/v1/mail/accounts";
+
+/// Sending a message.
+const SEND: &str = "/api/v1/mail/send";
 
 /// How many conversations one page of the list asks for (the server's default is 50 and its ceiling 100).
 pub const PAGE_SIZE: u32 = 30;
@@ -149,6 +157,49 @@ pub struct ThreadDetail {
     pub messages: Vec<MailMessage>,
 }
 
+/// One of the user's mail accounts, as `GET /accounts` lists it (only what choosing the sender needs).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct MailAccount {
+    pub id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub email_address: String,
+    /// `local` (a mailbox hosted by the instance) or `external` (the user's own IMAP/SMTP account).
+    #[serde(default, deserialize_with = "null_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub is_default: bool,
+    /// A deactivated account (its mailbox was deleted) cannot send.
+    #[serde(default, deserialize_with = "null_default")]
+    pub is_active: bool,
+}
+
+/// `{ "accounts": [ <account> ] }` from `GET /accounts`.
+#[derive(Deserialize)]
+struct AccountList {
+    #[serde(default, deserialize_with = "null_default")]
+    accounts: Vec<MailAccount>,
+}
+
+/// The account a new message leaves from: the default one among the active accounts, else the first active one (the
+/// web composer's rule), else none (nothing can be sent).
+pub fn pick_sender(accounts: &[MailAccount]) -> Option<&MailAccount> {
+    let mut active = accounts.iter().filter(|a| a.is_active);
+    let first = active.next()?;
+    Some(if first.is_default { first } else { active.find(|a| a.is_default).unwrap_or(first) })
+}
+
+/// A new message, ready to send: the account it leaves from, its recipients, a subject and a plain-text body (turned
+/// into the HTML the server expects when the request is built).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutgoingMail {
+    pub account_id: String,
+    pub to: Vec<Address>,
+    pub subject: String,
+    pub body: String,
+}
+
 // ── Calls ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// One page of the conversations of `folder` (`GET /threads?folder=&limit=`): the newest ones, or, with `before` (the
@@ -167,6 +218,99 @@ pub async fn get_thread(api: &ApiClient, id: &str) -> Result<ThreadDetail, ApiEr
         return Err(ApiError::InvalidRequest("not a conversation id".to_string()));
     }
     api.send(ApiRequest::get(format!("{THREADS}/{id}"))).await?.json()
+}
+
+/// The user's mail accounts (`GET /accounts`).
+pub async fn list_accounts(api: &ApiClient) -> Result<Vec<MailAccount>, ApiError> {
+    let list: AccountList = api.send(ApiRequest::get(ACCOUNTS)).await?.json()?;
+    Ok(list.accounts)
+}
+
+/// A fresh idempotency key for a send: a random UUID (36 characters; the server accepts up to 255).
+pub fn new_key() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// `text` as the HTML body the server expects (`body_html`): text escaped, a blank line starts a paragraph, a line
+/// break inside one is a `<br>`. Nothing the user typed can be read as markup.
+pub fn plain_to_html(text: &str) -> String {
+    fn escape(line: &str) -> String {
+        let mut out = String::with_capacity(line.len());
+        for c in line.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\'' => out.push_str("&#39;"),
+                c => out.push(c),
+            }
+        }
+        out
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut paragraphs: Vec<Vec<String>> = vec![Vec::new()];
+    for line in normalized.split('\n') {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            if paragraphs.last().is_some_and(|p| !p.is_empty()) {
+                paragraphs.push(Vec::new());
+            }
+        } else if let Some(p) = paragraphs.last_mut() {
+            p.push(escape(line));
+        }
+    }
+    paragraphs.iter().filter(|p| !p.is_empty()).map(|p| format!("<p>{}</p>", p.join("<br>"))).collect()
+}
+
+/// The JSON body of a send (`SendMailDto` of the module): the account, the recipients, the subject and the HTML body.
+fn send_body(mail: &OutgoingMail) -> Value {
+    let to: Vec<Value> = mail
+        .to
+        .iter()
+        .map(|a| json!({ "name": if a.name.trim().is_empty() { Value::Null } else { Value::String(a.name.clone()) }, "email": a.email }))
+        .collect();
+    json!({
+        "account_id": mail.account_id,
+        "to_addresses": to,
+        "subject": mail.subject,
+        "body_html": plain_to_html(&mail.body),
+    })
+}
+
+/// The request that sends `mail` (`POST /send`). `key` is the `Idempotency-Key`: the module remembers the answer of
+/// a key for a day, so a retry of the same key (after a lost answer) returns it instead of sending a second message,
+/// and the transport may replay the request after a transient failure.
+fn send_request(mail: &OutgoingMail, key: &str) -> ApiRequest {
+    ApiRequest::post(SEND).json(send_body(mail)).idempotency_key(key)
+}
+
+/// Send a new message (`POST /send`). Sending the same `key` again returns the first answer and sends nothing.
+pub async fn send_mail(api: &ApiClient, mail: &OutgoingMail, key: &str) -> Result<(), ApiError> {
+    api.send(send_request(mail, key)).await?;
+    Ok(())
+}
+
+/// `{ "unread_count": n }` from `POST /threads/{id}/read`.
+#[derive(Deserialize)]
+struct ReadAnswer {
+    #[serde(default, deserialize_with = "null_default")]
+    unread_count: i64,
+}
+
+/// The request that marks every message of a conversation read (`POST /threads/{id}/read`, `{ "is_read": true }`).
+fn mark_read_request(id: &str) -> ApiRequest {
+    ApiRequest::post(format!("{THREADS}/{id}/read")).json(json!({ "is_read": true }))
+}
+
+/// Mark a conversation read; the answer is how many of its messages are still unread (0). Marking an already read
+/// conversation again changes nothing, so the call is safe to repeat.
+pub async fn mark_thread_read(api: &ApiClient, id: &str) -> Result<i64, ApiError> {
+    if !is_safe_id(id) {
+        return Err(ApiError::InvalidRequest("not a conversation id".to_string()));
+    }
+    let answer: ReadAnswer = api.send(mark_read_request(id)).await?.json()?;
+    Ok(answer.unread_count)
 }
 
 /// Whether `id` can sit in a URL path as it is: the server's ids are UUIDs, so letters, digits and hyphens only. The
@@ -268,5 +412,92 @@ mod tests {
         for bad in ["", "../etc/passwd", "a/b", "a?x=1", "a b", "a#b", &"a".repeat(65)] {
             assert!(!is_safe_id(bad), "{bad:?}");
         }
+    }
+
+    fn account(id: &str, default: bool, active: bool) -> MailAccount {
+        MailAccount { id: id.into(), name: id.into(), email_address: format!("{id}@kubuno.test"), kind: "local".into(), is_default: default, is_active: active }
+    }
+
+    #[test]
+    fn accounts_parse_and_the_sender_is_the_default_active_one() {
+        let json = r#"{ "accounts": [
+            { "id": "a1", "user_id": "u", "name": "Zoe", "email_address": "zoe@kubuno.test", "kind": "local", "mailbox_id": "m",
+              "imap_host": "", "is_default": true, "is_active": true, "last_error": null },
+            { "id": "a2", "name": null, "email_address": "zoe@x.org", "kind": "external" } ] }"#;
+        let list: AccountList = serde_json::from_str(json).unwrap();
+        assert_eq!(list.accounts.len(), 2);
+        assert_eq!(list.accounts[0].email_address, "zoe@kubuno.test");
+        assert!(list.accounts[0].is_default && list.accounts[0].is_active);
+        assert!(!list.accounts[1].is_active, "a missing flag is not active: that account cannot send");
+        assert_eq!(list.accounts[1].name, "");
+
+        // The default among the active ones, else the first active one, else none.
+        assert_eq!(pick_sender(&[account("a", false, true), account("b", true, true)]).map(|a| a.id.as_str()), Some("b"));
+        assert_eq!(pick_sender(&[account("a", false, true), account("b", false, true)]).map(|a| a.id.as_str()), Some("a"));
+        assert_eq!(pick_sender(&[account("a", true, false), account("b", false, true)]).map(|a| a.id.as_str()), Some("b"), "an inactive default does not send");
+        assert_eq!(pick_sender(&[account("a", true, true), account("b", true, true)]).map(|a| a.id.as_str()), Some("a"));
+        assert!(pick_sender(&[account("a", true, false)]).is_none());
+        assert!(pick_sender(&[]).is_none());
+    }
+
+    #[test]
+    fn a_send_key_is_unique_and_fits_the_modules_limit() {
+        let (a, b) = (new_key(), new_key());
+        assert_ne!(a, b);
+        assert!(!a.is_empty() && a.len() <= 255, "the module accepts a key of up to 255 characters");
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+    }
+
+    #[test]
+    fn plain_text_becomes_escaped_paragraphs() {
+        assert_eq!(plain_to_html("Bonjour"), "<p>Bonjour</p>");
+        assert_eq!(plain_to_html("a & b <c> \"d\" 'e'"), "<p>a &amp; b &lt;c&gt; &quot;d&quot; &#39;e&#39;</p>");
+        assert_eq!(plain_to_html("un\ndeux\r\n\r\n\r\n\ntrois  \n"), "<p>un<br>deux</p><p>trois</p>", "a blank line is a paragraph, a line break a <br>");
+        assert_eq!(plain_to_html("  \n\n "), "");
+        assert_eq!(plain_to_html("<script>alert(1)</script>"), "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>", "typed markup is text, never markup");
+        assert_eq!(plain_to_html("Élève : « garçon » 😀"), "<p>Élève : « garçon » 😀</p>");
+    }
+
+    fn mail() -> OutgoingMail {
+        OutgoingMail {
+            account_id: "7040b4d0-8201-49c1-a298-a5905b90766b".into(),
+            to: vec![Address { name: String::new(), email: "zoe@kubuno.test".into() }, Address { name: "Léa".into(), email: "lea@x.org".into() }],
+            subject: "Test".into(),
+            body: "Bonjour\n\nA bientôt".into(),
+        }
+    }
+
+    #[test]
+    fn a_send_posts_the_message_to_the_module_with_its_idempotency_key() {
+        let req = send_request(&mail(), "key-1");
+        assert_eq!(req.method, kubuno_mobile_account::Method::POST);
+        assert_eq!(req.path, "/api/v1/mail/send");
+        assert!(req.authenticated && req.query.is_empty());
+        assert_eq!(req.idempotency_key.as_deref(), Some("key-1"), "the key is the Idempotency-Key, so a replay cannot send twice");
+        assert!(req.is_replayable());
+        // The wire body, as the module's `SendMailDto` reads it.
+        let body = send_body(&mail());
+        assert_eq!(body["account_id"], "7040b4d0-8201-49c1-a298-a5905b90766b");
+        assert_eq!(body["subject"], "Test");
+        assert_eq!(body["body_html"], "<p>Bonjour</p><p>A bientôt</p>");
+        assert_eq!(body["to_addresses"][0], json!({ "name": null, "email": "zoe@kubuno.test" }), "no name is a null name");
+        assert_eq!(body["to_addresses"][1], json!({ "name": "Léa", "email": "lea@x.org" }));
+        assert_eq!(body.as_object().map(serde_json::Map::len), Some(4), "nothing else rides along: no cc, bcc, draft, schedule or PGP");
+        let debug = format!("{:?}", req.body);
+        assert!(debug.contains("zoe@kubuno.test") && debug.contains("body_html"), "{debug}");
+    }
+
+    #[test]
+    fn marking_read_posts_is_read_true_to_the_conversation() {
+        let req = mark_read_request("bd6b3e64-9e72-4685-b5eb-72a571737940");
+        assert_eq!(req.method, kubuno_mobile_account::Method::POST);
+        assert_eq!(req.path, "/api/v1/mail/threads/bd6b3e64-9e72-4685-b5eb-72a571737940/read");
+        assert!(req.authenticated && req.query.is_empty() && req.idempotency_key.is_none());
+        let debug = format!("{:?}", req.body);
+        assert!(debug.contains("is_read") && debug.contains("true"), "{debug}");
+        let answer: ReadAnswer = serde_json::from_str(r#"{"unread_count":0}"#).unwrap();
+        assert_eq!(answer.unread_count, 0);
+        let odd: ReadAnswer = serde_json::from_str(r#"{"unread_count":null}"#).unwrap();
+        assert_eq!(odd.unread_count, 0);
     }
 }
