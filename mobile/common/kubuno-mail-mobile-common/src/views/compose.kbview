@@ -42,9 +42,11 @@
       <Label Visible="{Bind compose_has_status}" Text="{Bind compose_status}" Role="Body" FontWeight="SemiBold"
              ForeColor="{Bind compose_status_color}" Overflow="Wrap"/>
 
-      <!-- The message as typed so far -->
-      <Label Visible="{Bind compose_has_preview}" Text="{Bind compose_body_preview}" Role="Body" ForeColor="#202124" Overflow="Wrap"
-             BackColor="#F1F3F4" CornerRadius="8" Padding="12, 10, 12, 10"/>
+      <!-- The message as typed so far (the padding is on the box: a wrapped label measures its lines at the box's full
+           width, so horizontal padding on the label itself would cut its last line short) -->
+      <Stack Visible="{Bind compose_has_preview}" BackColor="#F1F3F4" CornerRadius="8" Padding="12, 10, 12, 10">
+        <Label Text="{Bind compose_body_preview}" Role="Body" ForeColor="#202124" Overflow="Wrap"/>
+      </Stack>
     </Stack>
   </ScrollArea>
 

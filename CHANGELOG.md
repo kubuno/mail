@@ -54,7 +54,8 @@ number at release time, and CI publishes that section as the GitHub Release note
   broke every paragraph at 80 columns and drew tables with box lines. When the plain-text part looks generated that
   way, the reader now shows the text of the HTML part instead: paragraphs run on, headings and emphasis are plain,
   lists are `- ` lines and a table keeps each row on one line (`Juillet | 12 400`). A text part someone wrote is
-  shown as it is.
+  shown as it is. The one-line preview of such a message in the
+  inbox loses the same marks.
 - **The mobile app moves to Kubuno views (Rust), laid out like the desktop app.** `mobile/` is now a Cargo
   workspace: `common/kubuno-mail-mobile-common` (the app's `.kbview` screens, edited in Visual Studio),
   `android/kubuno-mail-mobile-android` (the APK - package `com.kubuno.mail`, launcher icon = the module's web logo)

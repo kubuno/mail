@@ -62,8 +62,9 @@
     <Stack Gap="0" Padding="0, 0, 0, 12">
 
       <!-- The one-time confirmation after a send -->
-      <Label x:Name="flash" Visible="{Bind has_flash}" Text="{Bind flash}" Role="Body" FontWeight="SemiBold" ForeColor="#188038"
-             BackColor="#E6F4EA" Overflow="Wrap" TextAlign="TopCenter" Padding="16, 10, 16, 10"/>
+      <Stack x:Name="flash" Visible="{Bind has_flash}" OnClick="refresh" BackColor="#E6F4EA" Padding="16, 10, 16, 10">
+        <Label Text="{Bind flash}" Role="Body" FontWeight="SemiBold" ForeColor="#188038" Overflow="Wrap" TextAlign="TopCenter"/>
+      </Stack>
 
       <!-- Loading / empty / error line (a tap reloads the list) -->
       <Label x:Name="status" Visible="{Bind has_status}" OnClick="refresh" Text="{Bind status}" Role="Body" ForeColor="#5F6368"

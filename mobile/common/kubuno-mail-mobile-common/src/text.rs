@@ -378,6 +378,25 @@ pub fn looks_auto_generated(plain: &str) -> bool {
     plain.lines().any(has_markdown_mark) || is_wrapped_at_generated_width(plain)
 }
 
+/// The one-line preview of a conversation in the list. The server makes it from the start of the message's plain-text
+/// part, so for a message written in the web composer or sent from the app it carries the Markdown marks of a generated
+/// text part (`# Title`, `**bold**`, `*italic*`, `* item`, `> quote`): those marks are taken out, the words kept. A
+/// preview with no such mark is only put on one line.
+pub fn clean_preview(snippet: &str) -> String {
+    let flat = one_line(snippet);
+    if !snippet.lines().any(has_markdown_mark) {
+        return flat;
+    }
+    let words: Vec<String> = flat
+        .split(' ')
+        // A word that is only marks (`#`, `##`, `*`, `>`) is a heading, bullet or quote marker: dropped.
+        .filter(|w| !w.chars().all(|c| matches!(c, '#' | '*' | '>')))
+        // Emphasis marks stick to the words they surround (`**résumé**`, `*texte`, `italique*,`).
+        .map(|w| w.replace('*', ""))
+        .collect();
+    words.join(" ")
+}
+
 /// The text of a message body. Normally the plain-text part when the message has one, else the text of the HTML part;
 /// but when the plain-text part looks generated from the HTML ([`looks_auto_generated`]), the text of the HTML part
 /// is read instead: it has none of the Markdown marks, forced line breaks or flattened tables of the generated
@@ -510,6 +529,21 @@ pub(crate) mod tests {
     #[test]
     fn non_ascii_html_keeps_its_characters() {
         assert_eq!(html_to_text("<p>Élève : « garçon » - 日本語 😀</p>"), "Élève : « garçon » - 日本語 😀");
+    }
+
+    #[test]
+    fn the_list_preview_loses_the_markdown_marks_of_a_generated_text_part() {
+        // The snippet the live server returns for the rich message (the first 200 characters of its text part).
+        let live = "# Rapport du troisième trimestre\r\n\r\nBonjour Zoe,\r\n\r\nVoici le **résumé** des chiffres, avec du *texte en italique*, des entités : Tom\r\n& Jerry";
+        assert_eq!(
+            clean_preview(live),
+            "Rapport du troisième trimestre Bonjour Zoe, Voici le résumé des chiffres, avec du texte en italique, des entités : Tom & Jerry"
+        );
+        assert_eq!(clean_preview("## Points clés\r\n\r\n* Chiffre d'affaires\r\n* Clients"), "Points clés Chiffre d'affaires Clients");
+        // Text without marks is only put on one line, whatever it holds.
+        assert_eq!(clean_preview("Zoe,\r\n\r\nPetit complément : ceci\r\nest la réponse"), "Zoe, Petit complément : ceci est la réponse");
+        assert_eq!(clean_preview("3 * 4 * 5 = 60 et #kubuno"), "3 * 4 * 5 = 60 et #kubuno");
+        assert_eq!(clean_preview(""), "");
     }
 
     #[test]

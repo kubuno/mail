@@ -330,7 +330,7 @@ fn thread_row(t: &ThreadSummary, clock: Clock) -> Scope {
         .set("avatar_bg", avatar_color(initials_of))
         .set("sender", row_sender(t))
         .set("subject", if subject.is_empty() { "(sans objet)".to_string() } else { subject })
-        .set("snippet", text::truncate_chars(&text::one_line(&t.snippet), 140))
+        .set("snippet", text::truncate_chars(&text::clean_preview(&t.snippet), 140))
         .set("date", time::fmt_row_date(&t.last_message_at, clock.now, clock.offset))
         .set("date_color", if unread { DATE_UNREAD } else { DATE_READ })
         .set("row_bg", if unread { ROW_UNREAD } else { ROW_READ })
