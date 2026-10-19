@@ -10,6 +10,17 @@ number at release time, and CI publishes that section as the GitHub Release note
 ## [Unreleased]
 
 ### Added
+- **Mobile app: read your mail from your Kubuno server (read-only first pass).** The Rust mobile app's inbox is now
+  driven by the live Mail module instead of placeholder rows. It opens the shared sign-in when no session is stored
+  (or restores the last one) and lists the inbox's conversations, newest first: sender (with the message count of a
+  long conversation), subject, a preview, the date the way the web writes it (the time today, then « 12 oct. », then
+  the year), a dot for unread conversations and a « Suivi » / « PJ » mark for starred ones and ones with attachments;
+  older conversations load on demand and the refresh button reloads the list. Tapping a conversation opens it:
+  each message shows its sender, date, recipients and the text of its body (an HTML message is shown as its text;
+  attachments are listed at the end, their download is not wired). Dates follow the phone's time zone. The settings
+  screen shows who is signed in and signs out. Nothing is written to your mailbox in this pass: compose, reply,
+  send, archive, delete, star and mark read / unread (opening a conversation does not mark it read), the other
+  folders, labels, search, the HTML rendering and offline use are not wired yet.
 - **Mobile app**: the Kubuno Mail Android app now lives in this repository under `mobile/` (moved from the `kubuno/mobile` repository with its history). It builds on its own against the shared Kubuno mobile libraries published from the core (`com.kubuno.mobile:*`), and a `mobile-v<version>` tag releases its APK (workflow `mobile.yml`).
 
 - **Mail now runs on MySQL 8.4, MariaDB 12.3 and SQLite as well as PostgreSQL.** The same binary connects to

@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Mail · Inbox - converted from mail/mobile .../ui/InboxScreen.kt (+ MailApp shell). The folder's thread list
-  with the top app bar (menu, search, bell, settings, account) and the bottom nav (4 folders). Rows inlined
-  (ThreadRow): sender avatar + sender/date + subject + snippet + star; the first thread is unread (bold).
+  Mail · Inbox - converted from mail/mobile .../ui/InboxScreen.kt (+ MailApp shell). The folder's conversation list
+  with the top app bar (menu, search, refresh, settings, account) and the bottom nav (4 folders). The rows are
+  data-bound: the app (lib.rs) publishes "title", "initials" (the account's), "status", "footer" and the "threads"
+  list (each row: initials, sender, subject, snippet, date, unread_mark, flags), and handles the handlers named here
+  (open_thread, refresh, load_more, open_account). The renderer binds text only, so an unread conversation is marked
+  by a dot before its sender (unread_mark) rather than by bold text, and every avatar has the accent colour.
+  Not wired yet (read-only pass): the menu, search, the other folders (bottom nav), compose, swipe actions.
   Shared vocabulary, light theme, logical px (~390 wide). Screen root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
@@ -11,11 +15,14 @@
   <Stack Dock="Top">
     <Stack Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 10, 0" BackColor="#FFFFFF">
       <IconButton Icon="Menu" Diameter="40" IconSize="22" IconColor="#5F6368"/>
-      <Label Stack.Fill="true" Text="Boîte de réception" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis" Padding="6, 0, 0, 0"/>
+      <Label Stack.Fill="true" Text="{Bind title}" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis" Padding="6, 0, 0, 0"/>
       <IconButton Icon="Search" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <IconButton Icon="Bell" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <IconButton Icon="Settings" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <Avatar DisplayName="Camille Martin" AvatarSize="32" Tint="Accent"/>
+      <IconButton x:Name="refresh_button" OnClick="refresh" Icon="RefreshCw" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="settings_button" OnClick="open_account" Icon="Settings" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <Stack x:Name="account" OnClick="open_account" CrossAlign="Center" Justify="Center"
+             BackColor="#1A73E8" CornerRadius="9999" Width="32" Height="32">
+        <Label Text="{Bind initials}" Role="Caption" FontWeight="SemiBold" ForeColor="#FFFFFF"/>
+      </Stack>
     </Stack>
     <Separator/>
   </Stack>
@@ -45,66 +52,39 @@
   <ScrollArea Dock="Fill">
     <Stack Gap="0" Padding="0, 0, 0, 12">
 
-      <!-- Unread -->
-      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10" BackColor="#FFFFFF">
-        <Avatar DisplayName="Alice Nguyen" AvatarSize="40"/>
-        <Stack Stack.Fill="true" Gap="2">
-          <Stack Direction="LeftToRight" CrossAlign="Center">
-            <Label Stack.Fill="true" Text="Alice Nguyen" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis"/>
-            <Label Text="09:42" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
-          </Stack>
-          <Label Text="Rapport trimestriel à valider" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="Bonjour Camille, peux-tu relire le rapport avant la réunion de…" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
-        </Stack>
-        <Icon Name="Star" Size="22" ForeColor="#F9AB00"/>
-      </Stack>
-      <Separator/>
+      <!-- Loading / empty / error line (a tap reloads the list) -->
+      <Label x:Name="status" OnClick="refresh" Text="{Bind status}" Role="Body" ForeColor="#5F6368"
+             Overflow="Wrap" TextAlign="TopCenter" Padding="16, 4, 16, 4"/>
 
-      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10" BackColor="#FFFFFF">
-        <Avatar DisplayName="Marc Dupont" AvatarSize="40"/>
-        <Stack Stack.Fill="true" Gap="2">
-          <Stack Direction="LeftToRight" CrossAlign="Center">
-            <Label Stack.Fill="true" Text="Marc Dupont" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-            <Label Text="08:17" Role="Meta" ForeColor="#5F6368"/>
+      <!-- The conversations, newest first -->
+      <Repeater Items="threads">
+        <Stack x:Name="thread_row" OnClick="open_thread" Direction="LeftToRight" CrossAlign="Center" Gap="12"
+               Padding="16, 10, 16, 10" BackColor="#FFFFFF">
+          <Stack CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="9999" Width="40" Height="40">
+            <Label Text="{Bind initials}" Role="Body" FontWeight="SemiBold" ForeColor="#FFFFFF"/>
           </Stack>
-          <Label Text="Re: Planning de la semaine" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="Parfait, c'est noté pour mardi. Je m'occupe de réserver la…" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+          <Stack Stack.Fill="true" Gap="2">
+            <Stack Direction="LeftToRight" CrossAlign="Center">
+              <Label Text="{Bind unread_mark}" Role="Body" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+              <Label Stack.Fill="true" Text="{Bind sender}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+              <Label Text="{Bind flags}" Role="Meta" ForeColor="#F9AB00" Padding="8, 0, 8, 0"/>
+              <Label Text="{Bind date}" Role="Meta" ForeColor="#5F6368"/>
+            </Stack>
+            <Label Text="{Bind subject}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+            <Label Text="{Bind snippet}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+          </Stack>
         </Stack>
-        <Icon Name="Star" Size="22" ForeColor="#BDC1C6"/>
-      </Stack>
-      <Separator/>
+        <Separator/>
+      </Repeater>
 
-      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10" BackColor="#FFFFFF">
-        <Avatar DisplayName="Service Comptabilité" AvatarSize="40"/>
-        <Stack Stack.Fill="true" Gap="2">
-          <Stack Direction="LeftToRight" CrossAlign="Center">
-            <Label Stack.Fill="true" Text="Service Comptabilité" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-            <Label Text="hier" Role="Meta" ForeColor="#5F6368"/>
-          </Stack>
-          <Label Text="Votre note de frais a été approuvée" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="Le remboursement sera effectué sur votre prochain bulletin…" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
-        </Stack>
-        <Icon Name="Star" Size="22" ForeColor="#BDC1C6"/>
-      </Stack>
-      <Separator/>
-
-      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10" BackColor="#FFFFFF">
-        <Avatar DisplayName="Léa Rousseau" AvatarSize="40"/>
-        <Stack Stack.Fill="true" Gap="2">
-          <Stack Direction="LeftToRight" CrossAlign="Center">
-            <Label Stack.Fill="true" Text="Léa Rousseau" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-            <Label Text="12 oct." Role="Meta" ForeColor="#5F6368"/>
-          </Stack>
-          <Label Text="Photos de l'événement" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="Coucou ! Voici le lien vers l'album partagé de vendredi soir…" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
-        </Stack>
-        <Icon Name="Star" Size="22" ForeColor="#F9AB00"/>
-      </Stack>
+      <!-- Older conversations on demand (a tap loads the next page) -->
+      <Label x:Name="footer" OnClick="load_more" Text="{Bind footer}" Role="Body" FontWeight="SemiBold"
+             ForeColor="#1A73E8" TextAlign="TopCenter" Overflow="Wrap" Padding="16, 14, 16, 14"/>
 
     </Stack>
   </ScrollArea>
 
-  <!-- Compose FAB -->
+  <!-- Compose FAB (not wired yet) -->
   <Panel Dock="Fill" Layout="Absolute">
     <Stack CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="16" Elevation="Lg"
            Width="56" Height="56" X="318" Y="548">

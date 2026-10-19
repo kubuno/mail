@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Mail · Settings - converted from SettingsScreen.kt (MailSettingsScreen). A minimal screen: the account, a
-  shortcut to device accounts, and the app version. Shared vocabulary, light theme, logical px. Root is a Panel.
+  shortcut to device accounts, and the app version. The account is data-bound: the app (lib.rs) publishes "initials",
+  "account_name", "account_email", "account_server" and "app_version", and handles close_account (back arrow) and
+  sign_out. Not wired yet (read-only pass): the device accounts shortcut. Shared vocabulary, light theme, logical px.
+  Root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
        Layout="Dock" BackColor="#FFFFFF">
 
   <Stack Dock="Top">
     <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8" Height="56" Padding="8, 0, 12, 0" BackColor="#FFFFFF">
-      <IconButton Icon="ArrowLeft" Diameter="40" IconSize="22" IconColor="#5F6368"/>
+      <IconButton x:Name="back" OnClick="close_account" Icon="ArrowLeft" Diameter="40" IconSize="22" IconColor="#5F6368"/>
       <Label Stack.Fill="true" Text="Paramètres" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124"/>
     </Stack>
     <Separator/>
@@ -20,10 +23,13 @@
       <Label Text="COMPTE" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8" Padding="16, 8, 16, 4"/>
 
       <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10">
-        <Avatar DisplayName="Camille Martin" AvatarSize="40" Tint="Accent"/>
+        <Stack CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="9999" Width="40" Height="40">
+          <Label Text="{Bind initials}" Role="Body" FontWeight="SemiBold" ForeColor="#FFFFFF"/>
+        </Stack>
         <Stack Stack.Fill="true" Gap="2">
-          <Label Text="Camille Martin" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="camille@kubuno.com · mail.kubuno.com" Role="Meta" ForeColor="#80868B" Overflow="Ellipsis"/>
+          <Label Text="{Bind account_name}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+          <Label Text="{Bind account_email}" Role="Meta" ForeColor="#80868B" Overflow="Ellipsis"/>
+          <Label Text="{Bind account_server}" Role="Meta" ForeColor="#80868B" Overflow="Ellipsis"/>
         </Stack>
       </Stack>
       <Separator/>
@@ -35,7 +41,13 @@
       </Stack>
       <Separator/>
 
-      <Label Text="Kubuno Mail 1.4.0" Role="Meta" ForeColor="#80868B" Padding="16, 16, 16, 0"/>
+      <Stack x:Name="sign_out" OnClick="sign_out" Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 12, 16, 12">
+        <Icon Name="LogOut" Size="22" ForeColor="#D93025"/>
+        <Label Stack.Fill="true" Text="Déconnexion" Role="Body" ForeColor="#D93025"/>
+      </Stack>
+      <Separator/>
+
+      <Label Text="{Bind app_version}" Role="Meta" ForeColor="#80868B" Padding="16, 16, 16, 0"/>
 
     </Stack>
   </ScrollArea>

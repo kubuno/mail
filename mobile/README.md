@@ -23,8 +23,15 @@ In Visual Studio the projects are in the module's solution, under `Mobile/Common
 ## Migration status
 
 This app is the Visual Studio (Kubuno views) migration of the module's Kotlin/Jetpack Compose app, which lived in
-`mobile/` before this layout and stays in the git history as the functional reference. The screens are converted;
-the behaviour (data, server calls, offline, notifications…) is still to be migrated from it.
+`mobile/` before this layout and stays in the git history as the functional reference. The screens are converted,
+and the **read-only core flow** is wired to the live Mail server (`common/.../src/lib.rs` = the view-model,
+`net.rs` = the typed server calls, `text.rs` / `time.rs` = the text and date formatting): sign-in / restored
+session, the inbox's conversations (newest first, older ones on demand), and opening a conversation to read its
+messages (sender, date, recipients, and the text of the body; an HTML body is shown as its text).
+
+Still to be migrated from the Kotlin app: every write (compose, reply, send, archive, delete, star, mark read /
+unread), the other folders, labels, search, settings, attachment download, the HTML rendering, offline / delta
+sync and notifications.
 
 ## Build
 
