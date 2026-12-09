@@ -81,19 +81,43 @@ fn finish_tick(result: Result<net::ThreadPage, kubuno_mobile_account::ApiError>)
         }
         (fresh, first)
     });
-    if !first {
-        if let Some(latest) = fresh.first() {
-            notify(&Notification {
-                thread_id: latest.id.clone(),
-                title: crate::text::display_name(&latest.last_sender_name, &latest.last_sender_email),
-                body: crate::text::one_line(&latest.subject),
-                new_count: fresh.len(),
-            });
-        }
+    if first {
+        crate::platform::ask_notification_permission();
+    } else if let Some(latest) = fresh.first() {
+        notify(&Notification {
+            thread_id: latest.id.clone(),
+            title: crate::text::display_name(&latest.last_sender_name, &latest.last_sender_email),
+            body: crate::text::one_line(&latest.subject),
+            new_count: fresh.len(),
+        });
     }
     cache::persist_inbox();
     crate::load_counts();
     publish();
+}
+
+/// How often the app ticks by itself while the user is using it.
+const TICK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The shells have no timer, no resume callback and no background task for an app yet, so the app ticks on its own
+/// events: when the user touches the app and the last tick is older than a minute. (Mail arriving while nobody touches
+/// the app, or while it is closed, is not announced: that needs remote push, or a shell timer calling [`sync_tick`].)
+pub(crate) fn tick_if_due() {
+    let due = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.session.is_none() {
+            return false;
+        }
+        // The first event only starts the clock: opening the app already loaded the inbox.
+        let due = s.last_tick.is_some_and(|t| t.elapsed() >= TICK_EVERY);
+        if due || s.last_tick.is_none() {
+            s.last_tick = Some(std::time::Instant::now());
+        }
+        due
+    });
+    if due {
+        sync_tick();
+    }
 }
 
 /// The conversation a notification points at: the reader opens on it (back goes to the inbox). Ignored while signed out.

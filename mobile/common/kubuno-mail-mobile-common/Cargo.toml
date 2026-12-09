@@ -13,6 +13,8 @@ kubuno-mobile-render  = { workspace = true }
 # The signed-in session (token owner + API client) and the shared sign-in screens (core, core/mobile/common).
 kubuno-mobile-account = { workspace = true }
 kubuno-mobile-signin  = { workspace = true }
+# Picker, export, notifications and app storage (the shells install the real implementations before `setup`).
+kubuno-mobile-platform = { workspace = true }
 log                   = "0.4"
 # Parsing the Mail server's JSON (thread listings and conversations). Same versions as the account crate's, already
 # in the mobile lockfile, so no new dependency is pulled in.

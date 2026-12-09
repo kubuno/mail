@@ -93,7 +93,7 @@
 
       <!-- The conversations, newest first -->
       <Repeater Items="threads">
-        <Stack x:Name="thread_row" OnClick="open_thread" Direction="LeftToRight" CrossAlign="Center" Gap="12"
+        <Stack x:Name="thread_row" OnClick="open_thread" OnLongPress="select_row" Direction="LeftToRight" CrossAlign="Center" Gap="12"
                Padding="16, 10, 16, 10" BackColor="{Bind row_bg}">
           <Stack Visible="{Bind unselected}" CrossAlign="Center" Justify="Center" BackColor="{Bind avatar_bg}" CornerRadius="9999" Width="40" Height="40">
             <Label Text="{Bind initials}" Role="Body" FontWeight="SemiBold" ForeColor="#FFFFFF"/>

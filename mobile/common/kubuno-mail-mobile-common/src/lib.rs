@@ -23,6 +23,7 @@ mod sync;
 mod compose;
 mod folders;
 mod net;
+mod platform;
 mod preview;
 mod reply;
 mod search;
@@ -322,6 +323,8 @@ struct State {
     search: search::Search,
     /// The ids of the inbox's unread conversations the last sync saw (none: no sync yet, so nothing is announced).
     synced_unread: Option<Vec<String>>,
+    /// When the app last ran a sync tick (see [`sync::tick_if_due`]).
+    last_tick: Option<std::time::Instant>,
     sender_checked: bool,
     sender_loading: bool,
     /// Bumped when the account changes, so a late answer for another account's list is ignored.
@@ -365,6 +368,7 @@ impl State {
             att_status: String::new(),
             search: search::Search::new(),
             synced_unread: None,
+            last_tick: None,
             sender_checked: false,
             sender_loading: false,
             sender_gen: 0,
@@ -815,7 +819,9 @@ fn on_event(ev: &TapEvent) {
         kubuno_mobile_signin::handle(ev);
         return;
     }
+    sync::tick_if_due();
     match ev.handler.as_str() {
+        "select_row" => selection::long_press(ev.item),
         "open_thread" => {
             if STATE.with(|s| selection::active(&s.borrow())) {
                 selection::toggle(ev.item);
@@ -1850,7 +1856,7 @@ fn sign_out() {
     // What was typed belongs to the account that is leaving.
     reset_compose_fields();
     let Some(session) = STATE.with(|s| s.borrow_mut().session.take()) else { return begin_sign_in() };
-    cache::clear(platform_store().as_ref(), &cache::account_of_session(&session));
+    cache::clear_session(&session);
     spawn(async move {
         let result = session.sign_out(platform_store()).await;
         post_ui(move || {
@@ -1875,6 +1881,8 @@ pub fn setup() {
             begin_sign_in();
         }
     }
+    // After the session: a notification that launched the app is delivered as soon as its handler exists.
+    platform::install();
 }
 
 /// The Kubuno Mail app, as the shells run it: its screens, the setup, and the navigation wiring (the shell asks
@@ -3584,6 +3592,38 @@ mod tests {
     }
 
     #[test]
+    fn a_long_press_on_a_row_starts_the_selection_with_it_ticked() {
+        let _ui = testing::ui_lock();
+        inbox(4);
+        tap_row("select_row", 2);
+        assert_eq!(screen(), Screen::Inbox, "a long press selects, it does not open");
+        assert_eq!(selected_ids(), ["t2"]);
+        assert_eq!(state_scope().text("bar_select"), Some("1"));
+        tap_row("select_row", 0);
+        assert_eq!(selected_ids(), ["t2", "t0"], "in the mode a long press ticks like a tap");
+        on_event(&tap("cancel_select"));
+        assert!(selected_ids().is_empty());
+    }
+
+    #[test]
+    fn the_app_ticks_on_a_touch_only_once_a_minute() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        let ticks = || mock.seen().iter().filter(|r| r.target.contains("/threads?folder=inbox")).count();
+        STATE.with(|s| s.borrow_mut().last_tick = None);
+        sync::tick_if_due();
+        let started = ticks();
+        assert!(STATE.with(|s| s.borrow().last_tick.is_some()), "the first touch starts the clock");
+        sync::tick_if_due();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(ticks(), started, "not due: no request");
+        STATE.with(|s| s.borrow_mut().last_tick = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(61)));
+        sync::tick_if_due();
+        testing::wait_until(|| ticks() > started);
+    }
+
+    #[test]
     fn a_bulk_archive_acts_on_every_ticked_conversation_and_leaves_the_mode() {
         let _ui = testing::ui_lock();
         let mock = mail_server();
@@ -3865,13 +3905,16 @@ mod tests {
         inbox(0);
         STATE.with(|s| s.borrow_mut().session = Some(testing::test_session(&mock.base)));
         let account = STATE.with(|s| cache::account_of_session(s.borrow().session.as_ref().expect("session")));
-        let store = kubuno_mobile_account::platform_store();
-        cache::save_list(store.as_ref(), &account, &[ThreadSummary { id: "c1".into(), subject: "En cache".into(), unread_count: 1, ..ThreadSummary::default() }]);
+        // The cache lives in the app's cache directory: point it at a temporary folder for this test.
+        let root = std::env::temp_dir().join(format!("kubuno-mail-lib-test-{}", std::process::id()));
+        kubuno_mobile_platform::storage::install(std::sync::Arc::new(kubuno_mobile_platform::storage::FixedStorage { files: root.join("files"), cache: root.join("cache") }));
+        let dir = kubuno_mobile_platform::storage::AppDir::cache();
+        cache::save_list(&dir, &account, &[ThreadSummary { id: "c1".into(), subject: "En cache".into(), unread_count: 1, ..ThreadSummary::default() }]);
         cache::restore_inbox();
         assert_eq!(ids(), ["c1"], "the list kept last time shows before the network answers");
         let mut kept = message("mc", "Alice", "alice@kubuno.test", "Texte gardé");
         kept.subject = "En cache".into();
-        cache::save_thread(store.as_ref(), &account, "cached-404", &[kept]);
+        cache::save_thread(&dir, &account, "cached-404", &[kept]);
         STATE.with(|s| s.borrow_mut().threads = vec![ThreadSummary { id: "cached-404".into(), ..ThreadSummary::default() }]);
         open_thread(Some(0));
         testing::wait_until(|| mock.seen().iter().any(|r| r.target.ends_with("/threads/cached-404")));
@@ -3880,9 +3923,10 @@ mod tests {
         testing::wait_until(|| waited.elapsed() > std::time::Duration::from_millis(400));
         assert_eq!(STATE.with(|s| s.borrow().thread_msgs.len()), 1, "the cached copy stays when the server cannot be reached");
         assert_eq!(state_scope().items("messages").map(<[_]>::len), Some(1));
-        cache::clear(store.as_ref(), &account);
+        cache::clear(&dir, kubuno_mobile_account::platform_store().as_ref(), &account);
         cache::TEST_ON.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(cache::load_list(store.as_ref(), &account).is_none());
+        assert!(cache::load_list(&dir, &account).is_none());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     // ── Search ────────────────────────────────────────────────────────────────────────────────────────────────────────

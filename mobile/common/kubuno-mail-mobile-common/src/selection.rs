@@ -47,6 +47,22 @@ pub(crate) fn enter() {
     publish();
 }
 
+/// A long press on a row of the list: selection mode starts with that conversation ticked (in selection mode it ticks or
+/// unticks the row like a tap; elsewhere than the list it does nothing).
+pub(crate) fn long_press(item: Option<usize>) {
+    if crate::screen() != crate::Screen::Inbox {
+        return;
+    }
+    if !STATE.with(|s| active(&s.borrow())) {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.selecting = true;
+            s.flash.clear();
+        });
+    }
+    toggle(item);
+}
+
 /// The close button of the selection bar.
 pub(crate) fn exit() {
     clear();
