@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The scenes, in the order the PNG files are numbered.
-pub const SCENES: &[&str] = &["inbox", "inbox-selected", "thread", "menu", "thread-menu", "move", "labels", "confirm", "compose", "settings"];
+pub const SCENES: &[&str] = &["inbox", "inbox-selected", "thread", "menu", "thread-menu", "move", "labels", "confirm", "compose", "drafts", "settings"];
 
 /// An ISO-8601 UTC timestamp for an epoch second.
 fn iso(epoch: i64) -> String {
@@ -161,6 +161,32 @@ pub fn preview_scene(index: usize) -> Option<usize> {
                 _ => IDX_THREAD,
             }
         }
+        "drafts" => {
+            let addr = |name: &str, email: &str| crate::net::Address { name: name.into(), email: email.into() };
+            let drafts = vec![
+                crate::net::DraftRecord {
+                    id: "d1".into(),
+                    to: vec![addr("Alice Nguyen", "alice.nguyen@kubuno.com")],
+                    subject: "Planning de la semaine".into(),
+                    body_html: "<p>Bonjour Alice, voici le planning à valider avant jeudi.</p>".into(),
+                    updated_at: iso(Clock::current().now - 1800),
+                    ..crate::net::DraftRecord::default()
+                },
+                crate::net::DraftRecord {
+                    id: "d2".into(),
+                    subject: "Idées pour le séminaire".into(),
+                    body_html: "<p>À compléter</p>".into(),
+                    updated_at: iso(Clock::current().now - 86_400),
+                    ..crate::net::DraftRecord::default()
+                },
+            ];
+            s.threads = drafts.iter().map(crate::net::DraftRecord::as_row).collect();
+            s.drafts = drafts;
+            s.folder = Folder::Drafts;
+            s.has_more = false;
+            s.cursor = None;
+            IDX_INBOX
+        }
         "menu" => {
             s.screen = Screen::Menu;
             IDX_MENU
@@ -189,7 +215,9 @@ pub fn preview_scene(index: usize) -> Option<usize> {
         }
         _ => return None,
     };
-    s.folder = Folder::Inbox;
+    if name != "drafts" {
+        s.folder = Folder::Inbox;
+    }
     let scope = build_scope(&s, Clock::current());
     STATE.with(|st| *st.borrow_mut() = s);
     set_data(scope);

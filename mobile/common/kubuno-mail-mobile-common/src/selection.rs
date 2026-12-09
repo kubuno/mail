@@ -41,10 +41,8 @@ pub(crate) fn prune(s: &mut State) {
 pub(crate) fn enter() {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        if !s.folder.is_drafts() {
-            s.selecting = true;
-            s.flash.clear();
-        }
+        s.selecting = true;
+        s.flash.clear();
     });
     publish();
 }

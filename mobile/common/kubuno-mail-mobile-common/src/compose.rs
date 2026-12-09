@@ -159,6 +159,15 @@ pub fn build(draft: &Draft, account_id: &str, ctx: &Context) -> Result<OutgoingM
     })
 }
 
+/// The addresses of a line that may be unfinished (a draft being saved): the parts that are not addresses are left out
+/// instead of refusing the line.
+pub fn loose_recipients(line: &str) -> Vec<Address> {
+    if let Ok(list) = parse_optional(line) {
+        return list;
+    }
+    line.split([',', ';']).filter_map(|part| parse_recipients(part).ok()).flatten().take(MAX_RECIPIENTS).collect()
+}
+
 /// The recipients of an optional line (Cc, Bcc): none when it is blank.
 pub fn parse_optional(line: &str) -> Result<Vec<Address>, DraftError> {
     match parse_recipients(line) {
@@ -238,6 +247,14 @@ mod tests {
         // Several things wrong: the recipient line comes first, like the screen.
         assert_eq!(build(&Draft::default(), "a", &c), Err(DraftError::NoRecipient));
         assert_eq!(build(&Draft { to: "bob@gmail".into(), ..ok }, "a", &c), Err(DraftError::BadAddress("bob@gmail".into())));
+    }
+
+    #[test]
+    fn an_unfinished_line_keeps_the_good_addresses() {
+        let list = loose_recipients("zoe@kubuno.test, bob@, Léa <lea@x.org>");
+        assert_eq!(emails(&list), ["zoe@kubuno.test", "lea@x.org"]);
+        assert!(loose_recipients("  ").is_empty());
+        assert!(loose_recipients("n'importe quoi").is_empty());
     }
 
     #[test]

@@ -32,11 +32,11 @@
       <IconButton x:Name="cancel_select" OnClick="cancel_select" Icon="X" Diameter="40" IconSize="22" IconColor="#5F6368"/>
       <Label Stack.Fill="true" Text="{Bind select_count}" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis" Padding="6, 0, 0, 0"/>
       <IconButton x:Name="select_all" OnClick="select_all" Icon="CheckCheck" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <IconButton x:Name="bulk_archive" OnClick="bulk_archive" Icon="Archive" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="bulk_archive" Visible="{Bind select_mail_actions}" OnClick="bulk_archive" Icon="Archive" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="bulk_trash" OnClick="bulk_trash" Icon="Trash2" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="bulk_read_on" Visible="{Bind select_has_unread}" OnClick="bulk_read" Icon="MailOpen" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="bulk_read_off" Visible="{Bind select_all_read}" OnClick="bulk_read" Icon="Mail" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <IconButton x:Name="bulk_more" OnClick="bulk_more" Icon="Ellipsis" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="bulk_more" Visible="{Bind select_mail_actions}" OnClick="bulk_more" Icon="Ellipsis" Diameter="40" IconSize="20" IconColor="#5F6368"/>
     </Stack>
     <Stack Visible="{Bind bar_normal}" Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 10, 0" BackColor="#FFFFFF">
       <IconButton x:Name="menu_button" OnClick="open_menu" Icon="Menu" Diameter="40" IconSize="22" IconColor="#5F6368"/>

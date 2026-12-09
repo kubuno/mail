@@ -55,6 +55,8 @@ pub enum Action {
     SetRead(bool),
     /// Add (`true`) or remove (`false`) one of the user's labels.
     Label { id: String, add: bool },
+    /// Delete saved drafts (in the Drafts list: the server has no trash for them).
+    DeleteDraft,
 }
 
 /// Whether moving a conversation to `dest` takes it out of the list of `folder`: the lists that are one folder lose it;
@@ -121,12 +123,14 @@ fn apply_local(s: &mut State, action: &Action, ids: &[String]) -> Snapshot {
             }
         }
         Action::Label { id, add: false } => t.labels.retain(|l| l.id != *id),
+        Action::DeleteDraft => {}
     };
     let removes = |t: &ThreadSummary| -> bool {
         let leaves = match action {
             Action::Move(dest) => leaves_list(&folder, *dest),
             Action::SetStar(false) => folder == Folder::Starred,
             Action::Label { id, add: false } => matches!(&folder, Folder::Label { id: f, .. } if f == id),
+            Action::DeleteDraft => true,
             _ => false,
         };
         leaves && ids.contains(&t.id)
@@ -185,6 +189,7 @@ fn done_text(action: &Action, count: usize) -> String {
         Action::SetStar(false) => format!("{what} non suivie{pl}."),
         Action::SetRead(true) => format!("{what} marquée{pl} comme lue{pl}."),
         Action::SetRead(false) => format!("{what} marquée{pl} comme non lue{pl}."),
+        Action::DeleteDraft => if many { format!("{count} brouillons supprimés.") } else { "Brouillon supprimé.".to_string() },
         Action::Label { add: true, .. } => format!("Étiquette ajoutée ({count})."),
         Action::Label { add: false, .. } => format!("Étiquette retirée ({count})."),
     }
@@ -207,6 +212,7 @@ async fn run(api: ApiClient, action: Action, ids: Vec<String>) -> Outcome {
     let mut out = Outcome { failed: Vec::new(), stars: Vec::new(), unread: Vec::new(), expired: false };
     for id in ids {
         let result: Result<(), ApiError> = match &action {
+            Action::DeleteDraft => net::delete_draft(&api, &id).await,
             Action::Move(Dest::Trash) => net::trash_thread(&api, &id).await,
             Action::Move(dest) => net::move_thread(&api, &id, dest.server()).await,
             Action::SetStar(_) => net::toggle_star(&api, &id).await.map(|star| out.stars.push((id.clone(), star))),
@@ -228,6 +234,11 @@ async fn run(api: ApiClient, action: Action, ids: Vec<String>) -> Outcome {
 /// Do `action` on the conversations `ids`: the rows change at once, the calls run on a worker, a failure puts its rows back
 /// and says so.
 pub(crate) fn apply(action: Action, ids: Vec<String>) {
+    // The Drafts list holds drafts, not conversations: the only thing to do with them is delete them.
+    let in_drafts = STATE.with(|s| s.borrow().folder.is_drafts());
+    if in_drafts != (action == Action::DeleteDraft) {
+        return;
+    }
     let Some(api) = api() else { return };
     let (ids, snap) = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -357,7 +368,8 @@ pub(crate) fn confirm_trash() {
     let Some(confirm) = STATE.with(|s| s.borrow_mut().confirm.take()) else { return };
     STATE.with(|s| s.borrow_mut().screen = confirm.back);
     let from_reader = confirm.back == Screen::Thread;
-    apply(Action::Move(Dest::Trash), confirm.ids);
+    let in_drafts = STATE.with(|s| s.borrow().folder.is_drafts());
+    apply(if in_drafts { Action::DeleteDraft } else { Action::Move(Dest::Trash) }, confirm.ids);
     if from_reader {
         leave_reader();
     }
@@ -366,8 +378,14 @@ pub(crate) fn confirm_trash() {
 }
 
 /// The title and the text of the confirmation, for the dialog.
-pub(crate) fn confirm_text(c: &Confirm) -> (String, String) {
-    if c.ids.len() > 1 {
+pub(crate) fn confirm_text(c: &Confirm, drafts: bool) -> (String, String) {
+    if drafts {
+        let many = c.ids.len() > 1;
+        (
+            if many { format!("Supprimer {} brouillons ?", c.ids.len()) } else { "Supprimer le brouillon ?".to_string() },
+            "Définitivement : les brouillons ne vont pas dans la corbeille.".to_string(),
+        )
+    } else if c.ids.len() > 1 {
         (format!("Supprimer {} conversations ?", c.ids.len()), "Elles seront placées dans la corbeille.".to_string())
     } else {
         ("Supprimer la conversation ?".to_string(), "Elle sera placée dans la corbeille.".to_string())
@@ -498,7 +516,7 @@ pub(crate) fn sheet_scope(s: &State, scope: kubuno_mobile_render::Scope) -> kubu
     let rows: Vec<&ThreadSummary> = ids.iter().filter_map(|id| find_row(s, id)).collect();
     let all_starred = !rows.is_empty() && rows.iter().all(|t| t.is_starred);
     let flag = |on: bool| if on { "1" } else { "" };
-    let (title, message) = s.confirm.as_ref().map(confirm_text).unwrap_or_default();
+    let (title, message) = s.confirm.as_ref().map(|c| confirm_text(c, s.folder.is_drafts())).unwrap_or_default();
     let labels = s
         .labels
         .iter()

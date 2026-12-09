@@ -389,6 +389,53 @@ pub async fn get_thread(api: &ApiClient, id: &str) -> Result<ThreadDetail, ApiEr
     api.send(ApiRequest::get(format!("{THREADS}/{id}"))).await?.json()
 }
 
+/// What is saved of a message being written: the server keeps the recipients, the subject and the HTML body.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DraftSave {
+    pub account_id: String,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
+    pub subject: String,
+    pub body_html: String,
+    pub reply_to_id: Option<String>,
+}
+
+fn draft_body(d: &DraftSave) -> Value {
+    json!({
+        "account_id": d.account_id,
+        "to_addresses": addresses_json(&d.to),
+        "cc_addresses": addresses_json(&d.cc),
+        "bcc_addresses": addresses_json(&d.bcc),
+        "subject": d.subject,
+        "body_html": d.body_html,
+        "reply_to_id": d.reply_to_id.as_deref().filter(|id| is_safe_id(id)),
+    })
+}
+
+/// Save a draft: a new one (`POST /drafts`) or, when `id` is given, the changes of the one already saved
+/// (`PATCH /drafts/{id}`; a draft that is gone from the server is saved again as a new one). Returns its id.
+pub async fn save_draft(api: &ApiClient, id: Option<&str>, d: &DraftSave) -> Result<String, ApiError> {
+    if let Some(id) = id.filter(|id| is_safe_id(id)) {
+        match api.send(ApiRequest::patch(format!("/api/v1/mail/drafts/{id}")).json(draft_body(d))).await {
+            Ok(_) => return Ok(id.to_string()),
+            Err(ApiError::Http { status: 404, .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let answer: Value = api.send(ApiRequest::post("/api/v1/mail/drafts").json(draft_body(d))).await?.json()?;
+    answer.get("id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| ApiError::InvalidRequest("the draft has no id".to_string()))
+}
+
+/// Delete a saved draft (`DELETE /drafts/{id}`).
+pub async fn delete_draft(api: &ApiClient, id: &str) -> Result<(), ApiError> {
+    if !is_safe_id(id) {
+        return Err(ApiError::InvalidRequest("not a draft id".to_string()));
+    }
+    api.send(ApiRequest::delete(format!("/api/v1/mail/drafts/{id}"))).await?;
+    Ok(())
+}
+
 /// The content of attachment `index` of message `id` (`GET /messages/{id}/attachments/{index}`).
 pub async fn download_attachment(api: &ApiClient, id: &str, index: usize) -> Result<Vec<u8>, ApiError> {
     if !is_safe_id(id) {

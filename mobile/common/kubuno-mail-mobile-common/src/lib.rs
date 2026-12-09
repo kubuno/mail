@@ -227,6 +227,8 @@ struct Compose {
     draft_id: Option<String>,
     /// The files added to the message (read when it is sent).
     files: Vec<attach::PickedFile>,
+    /// A draft save is on its way.
+    saving: bool,
     /// The line under the fields (what is missing, the send in progress, why it failed), and whether it is an error.
     notice: String,
     notice_is_error: bool,
@@ -249,6 +251,7 @@ impl Compose {
             show_cc: false,
             draft_id: None,
             files: Vec::new(),
+            saving: false,
             notice: String::new(),
             notice_is_error: false,
             sending: false,
@@ -439,6 +442,8 @@ fn avatar_color(display: &str) -> &'static str {
 fn thread_row(t: &ThreadSummary, clock: Clock, selected: bool) -> Scope {
     let subject = text::one_line(&t.subject);
     let initials_of = if t.last_sender_name.trim().is_empty() { &t.last_sender_email } else { &t.last_sender_name };
+    // A draft row is labelled "Brouillon : <recipient>": the avatar is the recipient's.
+    let initials_of = initials_of.strip_prefix("Brouillon : ").filter(|r| !r.starts_with('(')).unwrap_or(initials_of);
     let unread = t.is_unread();
     Scope::new()
         .set("initials", text::initials(initials_of))
@@ -713,10 +718,11 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
         // The selection bar replaces the list's bar while ticking.
         .set("bar_normal", flag(!selection::active(s)))
         .set("bar_select", flag(selection::active(s)))
-        .set("can_select", flag(!s.folder.is_drafts()))
+        .set("can_select", flag(true))
+        .set("select_mail_actions", flag(!s.folder.is_drafts()))
         .set("select_count", selection::count_text(s.selection.len()))
         .set("select_has_unread", flag(s.threads.iter().any(|t| selection::is_selected(s, &t.id) && t.unread_count > 0)))
-        .set("select_all_read", flag(!s.threads.iter().any(|t| selection::is_selected(s, &t.id) && t.unread_count > 0)))
+        .set("select_all_read", flag(!s.folder.is_drafts() && !s.threads.iter().any(|t| selection::is_selected(s, &t.id) && t.unread_count > 0)))
         .set("fab", flag(!selection::active(s)))
         .set("thread_subject", if subject.is_empty() && s.open.is_some() { "(sans objet)".to_string() } else { subject })
         .set("thread_flagged", flag(s.open.as_ref().is_some_and(|t| t.is_starred)))
@@ -1057,6 +1063,9 @@ fn load_counts() {
 
 /// A row of the list was tapped: show that conversation and fetch its messages (`GET /threads/{id}`).
 fn open_thread(item: Option<usize>) {
+    if STATE.with(|s| s.borrow().folder.is_drafts()) {
+        return resume_draft(item);
+    }
     let thread: Option<ThreadSummary> = STATE.with(|s| item.and_then(|i| s.borrow().threads.get(i).cloned()));
     let Some(thread) = thread else { return };
     log::info!("KUBUNO: conversation opened ({} messages)", thread.message_count);
@@ -1272,6 +1281,7 @@ fn open_compose() {
 
 /// Back to the list. The text typed stays for the next time; a send that is on its way goes on.
 fn close_compose() {
+    save_draft();
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         if !s.compose.sending {
@@ -1280,6 +1290,98 @@ fn close_compose() {
         s.screen = if s.compose.back == Screen::Thread && s.open.is_some() { Screen::Thread } else { Screen::Inbox };
     });
     input_blur();
+    publish();
+}
+
+/// Save what is typed as a draft on the server, when it is worth keeping (the app has no timer to save as the user types:
+/// leaving the screen is the moment). A reply nothing was written in is not kept, nor a blank message.
+fn save_draft() {
+    let draft = typed_draft();
+    let (sender, sending, saving, kind, draft_id, reply_to, quote) = STATE.with(|s| {
+        let s = s.borrow();
+        let c = &s.compose;
+        (s.sender.clone(), c.sending, c.saving, c.kind, c.draft_id.clone(), c.reply_to_id.clone(), c.quote_html.clone())
+    });
+    let typed = |t: &str| !t.trim().is_empty();
+    let worth = typed(&draft.body) || (kind == Kind::New && [&draft.to, &draft.cc, &draft.bcc, &draft.subject].into_iter().any(|f| typed(f)));
+    let Some(sender) = sender else { return };
+    if sending || saving || !worth {
+        return;
+    }
+    let Some(api) = api() else { return };
+    let save = net::DraftSave {
+        account_id: sender.id,
+        to: compose::loose_recipients(&draft.to),
+        cc: compose::loose_recipients(&draft.cc),
+        bcc: compose::loose_recipients(&draft.bcc),
+        subject: text::one_line(&draft.subject),
+        body_html: format!("{}{quote}", net::plain_to_html(draft.body.trim())),
+        reply_to_id: reply_to,
+    };
+    STATE.with(|s| s.borrow_mut().compose.saving = true);
+    spawn(async move {
+        let result = net::save_draft(&api, draft_id.as_deref(), &save).await;
+        post_ui(move || finish_save_draft(result));
+    });
+}
+
+fn finish_save_draft(result: Result<String, ApiError>) {
+    let ok = result.is_ok();
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.compose.saving = false;
+        match result {
+            Ok(id) => {
+                log::info!("KUBUNO: draft saved");
+                s.compose.draft_id = Some(id);
+                if s.screen != Screen::Compose {
+                    s.flash = "Brouillon enregistré.".to_string();
+                }
+            }
+            Err(e) => {
+                log::warn!("KUBUNO: draft not saved: {e}");
+                if s.screen != Screen::Compose {
+                    s.flash = "Le brouillon n'a pas pu être enregistré.".to_string();
+                }
+            }
+        }
+    });
+    if ok && STATE.with(|s| s.borrow().folder.is_drafts()) {
+        load_list();
+    }
+    publish();
+}
+
+/// A tap on a draft of the Drafts list: the compose screen opens on it, to go on writing (and to send).
+fn resume_draft(item: Option<usize>) {
+    let Some(draft) = STATE.with(|s| {
+        let s = s.borrow();
+        let id = item.and_then(|i| s.threads.get(i)).map(|t| t.id.clone())?;
+        s.drafts.iter().find(|d| d.id == id).cloned()
+    }) else {
+        return;
+    };
+    let lines = |list: &[Address]| list.iter().map(reply::line_of).collect::<Vec<_>>().join(", ");
+    input_set_value(FIELD_TO, &lines(&draft.to));
+    input_set_value(FIELD_CC, &lines(&draft.cc));
+    input_set_value(FIELD_BCC, &lines(&draft.bcc));
+    input_set_value(FIELD_SUBJECT, &draft.subject);
+    input_set_value(FIELD_BODY, &text::body_text(None, Some(&draft.body_html)));
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.compose = Compose {
+            kind: Kind::New,
+            back: Screen::Inbox,
+            reply_to_id: draft.reply_to_id.clone(),
+            show_cc: !draft.cc.is_empty() || !draft.bcc.is_empty(),
+            draft_id: Some(draft.id.clone()),
+            ..Compose::new()
+        };
+        s.flash.clear();
+        s.screen = Screen::Compose;
+    });
+    input_focus(FIELD_BODY);
+    load_sender();
     publish();
 }
 
@@ -2201,11 +2303,12 @@ mod tests {
             "/api/v1/mail/counts" => (200, r#"{"unread":{"inbox":3,"spam":120,"sent":0},"total":{"inbox":9}}"#.to_string()),
             "/api/v1/mail/drafts" => (
                 200,
-                r#"{"drafts":[{"id":"d1","account_id":"acc-1","to_addresses":[{"name":"Alice Nguyen","email":"alice@kubuno.test"}],"cc_addresses":[],"bcc_addresses":[],
+                r#"{"id":"d-new","drafts":[{"id":"d1","account_id":"acc-1","to_addresses":[{"name":"Alice Nguyen","email":"alice@kubuno.test"}],"cc_addresses":[],"bcc_addresses":[],
                     "subject":"Planning","body_html":"<p>Bonjour Alice</p>","reply_to_id":null,"attachments":[],"updated_at":"2026-10-19T08:00:00Z"},
                   {"id":"d2","to_addresses":null,"subject":null,"body_html":null,"updated_at":"2026-10-18T08:00:00Z"}]}"#
                     .to_string(),
             ),
+            p if p.starts_with("/api/v1/mail/drafts/") => (200, r#"{"id":"d1","message":"ok"}"#.to_string()),
             "/api/v1/mail/send" => (200, r#"{"message":"Message envoyé"}"#.to_string()),
             "/api/v1/me" => (200, r#"{"user":{"id":"u-test","email":"zoe@kubuno.test","display_name":"Zoé Test","username":"zoe"}}"#.to_string()),
             _ => (404, r#"{"error":"NOT_FOUND","message":"no such route"}"#.to_string()),
@@ -3462,11 +3565,11 @@ mod tests {
         tap_row("open_thread", 0);
         go_folder(Folder::Sent);
         assert!(selected_ids().is_empty() && !STATE.with(|s| s.borrow().selecting));
-        // The drafts are not selectable.
+        // The drafts are selectable (to delete them), without the actions that are for conversations.
         go_folder(Folder::Drafts);
         on_event(&tap("select_mode"));
-        assert!(!STATE.with(|s| s.borrow().selecting));
-        assert_eq!(state_scope().text("can_select"), Some(""));
+        assert!(STATE.with(|s| s.borrow().selecting));
+        assert_eq!((state_scope().text("can_select"), state_scope().text("select_mail_actions")), (Some("1"), Some("")));
     }
 
     // ── Replying, forwarding, Cc and the sender ───────────────────────────────────────────────────────────────────────
@@ -3593,6 +3696,94 @@ mod tests {
         assert_eq!(body["cc_addresses"][0]["email"], "lea@x.org");
         assert_eq!(body["bcc_addresses"][0]["email"], "bob@y.org");
         assert_eq!(input_value(FIELD_CC).as_deref(), Some(""), "the fields are emptied after the send");
+    }
+
+    // ── Drafts ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn leaving_the_compose_screen_saves_a_draft_then_updates_it_and_a_send_names_it() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        composing(&mock.base);
+        on_event(&tap("close_compose"));
+        assert!(writes(&mock).is_empty(), "a blank message is not saved");
+        on_event(&tap("open_compose"));
+        type_message("zoe@kubuno.test, bob@", "Plan", "Premier jet");
+        on_event(&tap("close_compose"));
+        testing::wait_until(|| flash() == "Brouillon enregistré.");
+        assert_eq!(writes(&mock), ["POST /drafts"]);
+        let first = mock.seen().into_iter().find(|r| r.method == "POST").map(|r| r.json());
+        let first = first.expect("a save");
+        assert_eq!(first["account_id"], "acc-1");
+        assert_eq!(first["to_addresses"].as_array().map(Vec::len), Some(1), "the unfinished address is left out of the draft");
+        assert_eq!((first["subject"].as_str(), first["body_html"].as_str()), (Some("Plan"), Some("<p>Premier jet</p>")));
+        assert_eq!(STATE.with(|s| s.borrow().compose.draft_id.clone()).as_deref(), Some("d-new"));
+        // Coming back and leaving again updates the same draft; sending names it so the server drops it.
+        on_event(&tap("open_compose"));
+        input_set_value(FIELD_BODY, "Second jet");
+        on_event(&tap("close_compose"));
+        testing::wait_until(|| writes(&mock).len() == 2);
+        assert_eq!(writes(&mock)[1], "PATCH /drafts/d-new");
+        on_event(&tap("open_compose"));
+        input_set_value(FIELD_TO, "zoe@kubuno.test");
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| !sends(&mock).is_empty());
+        assert_eq!(sends(&mock)[0].json()["draft_id"], "d-new");
+    }
+
+    #[test]
+    fn a_reply_nothing_was_written_in_is_not_kept_as_a_draft() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        reading_a_message(&mock.base);
+        on_event(&tap("reply_thread"));
+        on_event(&tap("close_compose"));
+        assert!(writes(&mock).is_empty());
+        on_event(&tap("reply_thread"));
+        input_set_value(FIELD_BODY, "Ok pour lundi");
+        on_event(&tap("close_compose"));
+        testing::wait_until(|| writes(&mock) == ["POST /drafts"]);
+        let body = mock.seen().into_iter().find(|r| r.method == "POST").map(|r| r.json()).expect("a save");
+        assert_eq!(body["reply_to_id"], "m7");
+        assert!(body["body_html"].as_str().is_some_and(|h| h.starts_with("<p>Ok pour lundi</p><br><div>Le ") && h.contains("<blockquote>")), "{body}");
+    }
+
+    #[test]
+    fn a_draft_of_the_list_is_resumed_in_the_compose_screen() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        STATE.with(|s| s.borrow_mut().sender = Some(Sender { id: "acc-1".into(), email: "zoe@kubuno.test".into() }));
+        on_event(&named("go_folder", "folder_drafts"));
+        testing::wait_until(|| STATE.with(|s| s.borrow().threads.len() == 2));
+        tap_row("open_thread", 0);
+        assert_eq!(screen(), Screen::Compose);
+        assert_eq!(input_value(FIELD_TO).as_deref(), Some("Alice Nguyen <alice@kubuno.test>"));
+        assert_eq!((input_value(FIELD_SUBJECT).as_deref(), input_value(FIELD_BODY).as_deref()), (Some("Planning"), Some("Bonjour Alice")));
+        assert_eq!(STATE.with(|s| s.borrow().compose.draft_id.clone()).as_deref(), Some("d1"));
+        on_event(&tap("close_compose"));
+        testing::wait_until(|| writes(&mock) == ["PATCH /drafts/d1"]);
+    }
+
+    #[test]
+    fn drafts_are_deleted_for_good_after_a_confirmation() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        on_event(&named("go_folder", "folder_drafts"));
+        testing::wait_until(|| STATE.with(|s| s.borrow().threads.len() == 2));
+        on_event(&tap("select_mode"));
+        tap_row("open_thread", 0);
+        assert_eq!(screen(), Screen::Inbox, "in select mode a tap ticks the draft instead of opening it");
+        actions::apply(actions::Action::Move(actions::Dest::Archive), vec!["d1".into()]);
+        assert!(writes(&mock).is_empty(), "nothing but a delete is done to a draft");
+        on_event(&tap("bulk_trash"));
+        assert_eq!(screen(), Screen::Confirm);
+        assert_eq!(state_scope().text("confirm_title"), Some("Supprimer le brouillon ?"));
+        on_event(&tap("confirm_yes"));
+        testing::wait_until(|| flash() == "Brouillon supprimé.");
+        assert_eq!(writes(&mock), ["DELETE /drafts/d1"]);
+        assert_eq!(ids(), ["d2"]);
     }
 
     // ── Attachments ───────────────────────────────────────────────────────────────────────────────────────────────────

@@ -69,7 +69,7 @@ pub fn forward_subject(subject: &str) -> String {
 }
 
 /// An address as a recipient line writes it: `Name <address>`, or the bare address.
-fn line_of(a: &Address) -> String {
+pub fn line_of(a: &Address) -> String {
     let name = text::one_line(&a.name);
     if name.is_empty() || name.contains(['<', '>', ',', ';', '"']) {
         a.email.clone()
