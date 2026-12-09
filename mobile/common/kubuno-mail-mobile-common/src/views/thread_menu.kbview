@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Mail · More actions on a conversation (or on the selected ones): a bottom sheet over a dimmed backdrop. Data: sheet_count
+  ("3 conversations" for a selection, empty for one), sheet_star_label ("Suivre" / "Ne plus suivre"), sheet_spam_label.
+  Handlers: sheet_star, sheet_unread, sheet_labels, sheet_move, sheet_spam, close_sheet (a tap on the dimmed top).
+-->
+<Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
+       Layout="Dock" BackColor="#73202124">
+  <Stack Dock="Top" Height="120" OnClick="close_sheet"/>
+  <Stack Dock="Bottom" BackColor="#FFFFFF" CornerRadius="16" Padding="0, 8, 0, 12">
+    <Stack CrossAlign="Center" Padding="0, 0, 0, 2">
+      <Panel BackColor="#BDC1C6" CornerRadius="2" Width="40" Height="4"/>
+    </Stack>
+    <Label Text="{Bind sheet_count}" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Padding="16, 4, 16, 8"/>
+    <Stack x:Name="act_star" OnClick="sheet_star" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="Star" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="{Bind sheet_star_label}" Role="Body" ForeColor="#202124"/>
+    </Stack>
+    <Stack x:Name="act_unread" OnClick="sheet_unread" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="MailOpen" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="Marquer comme non lu" Role="Body" ForeColor="#202124"/>
+    </Stack>
+    <Stack x:Name="act_move" OnClick="sheet_move" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="FolderInput" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="Déplacer vers…" Role="Body" ForeColor="#202124"/>
+    </Stack>
+    <Stack x:Name="act_labels" OnClick="sheet_labels" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="Bookmark" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="Étiquettes…" Role="Body" ForeColor="#202124"/>
+    </Stack>
+    <Stack x:Name="act_spam" OnClick="sheet_spam" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="Flag" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="{Bind sheet_spam_label}" Role="Body" ForeColor="#202124"/>
+    </Stack>
+  </Stack>
+</Panel>

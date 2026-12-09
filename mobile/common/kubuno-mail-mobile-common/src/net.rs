@@ -448,19 +448,68 @@ struct ReadAnswer {
     unread_count: i64,
 }
 
-/// The request that marks every message of a conversation read (`POST /threads/{id}/read`, `{ "is_read": true }`).
-fn mark_read_request(id: &str) -> ApiRequest {
-    ApiRequest::post(format!("{THREADS}/{id}/read")).json(json!({ "is_read": true }))
+/// The request that marks every message of a conversation read or unread (`POST /threads/{id}/read`, `{ "is_read": … }`).
+fn read_request(id: &str, is_read: bool) -> ApiRequest {
+    ApiRequest::post(format!("{THREADS}/{id}/read")).json(json!({ "is_read": is_read }))
+}
+
+/// A conversation id for a path, or the error that keeps anything else off the network.
+fn checked_id(id: &str) -> Result<&str, ApiError> {
+    if is_safe_id(id) {
+        Ok(id)
+    } else {
+        Err(ApiError::InvalidRequest("not a conversation id".to_string()))
+    }
 }
 
 /// Mark a conversation read; the answer is how many of its messages are still unread (0). Marking an already read
 /// conversation again changes nothing, so the call is safe to repeat.
 pub async fn mark_thread_read(api: &ApiClient, id: &str) -> Result<i64, ApiError> {
-    if !is_safe_id(id) {
-        return Err(ApiError::InvalidRequest("not a conversation id".to_string()));
-    }
-    let answer: ReadAnswer = api.send(mark_read_request(id)).await?.json()?;
+    set_thread_read(api, id, true).await
+}
+
+/// Mark every message of a conversation read (`true`) or unread (`false`); the answer is how many are unread now.
+pub async fn set_thread_read(api: &ApiClient, id: &str, is_read: bool) -> Result<i64, ApiError> {
+    let answer: ReadAnswer = api.send(read_request(checked_id(id)?, is_read)).await?.json()?;
     Ok(answer.unread_count)
+}
+
+/// Move a conversation to `folder` (`inbox`, `archive`, `spam`, `sent`, `trash`: `POST /threads/{id}/move`).
+pub async fn move_thread(api: &ApiClient, id: &str, folder: &str) -> Result<(), ApiError> {
+    if !["inbox", "archive", "spam", "sent", "trash"].contains(&folder) {
+        return Err(ApiError::InvalidRequest("not a folder".to_string()));
+    }
+    api.send(ApiRequest::post(format!("{THREADS}/{}/move", checked_id(id)?)).json(json!({ "folder": folder }))).await?;
+    Ok(())
+}
+
+/// Put a conversation in the trash (`DELETE /threads/{id}`: the server's soft delete, as the web does it).
+pub async fn trash_thread(api: &ApiClient, id: &str) -> Result<(), ApiError> {
+    api.send(ApiRequest::delete(format!("{THREADS}/{}", checked_id(id)?))).await?;
+    Ok(())
+}
+
+/// `{ "is_starred": b }` from `POST /threads/{id}/star`.
+#[derive(Deserialize)]
+struct StarAnswer {
+    #[serde(default, deserialize_with = "null_default")]
+    is_starred: bool,
+}
+
+/// Flip the star of a conversation (the server toggles; there is no explicit set); the answer is the star it has now.
+pub async fn toggle_star(api: &ApiClient, id: &str) -> Result<bool, ApiError> {
+    let answer: StarAnswer = api.send(ApiRequest::post(format!("{THREADS}/{}/star", checked_id(id)?))).await?.json()?;
+    Ok(answer.is_starred)
+}
+
+/// Add (`true`) or remove (`false`) a label of a conversation (`POST` / `DELETE /threads/{id}/labels/{label}`).
+pub async fn set_label(api: &ApiClient, id: &str, label: &str, add: bool) -> Result<(), ApiError> {
+    if !is_safe_id(label) {
+        return Err(ApiError::InvalidRequest("not a label id".to_string()));
+    }
+    let path = format!("{THREADS}/{}/labels/{label}", checked_id(id)?);
+    api.send(if add { ApiRequest::post(path) } else { ApiRequest::delete(path) }).await?;
+    Ok(())
 }
 
 /// Whether `id` can sit in a URL path as it is: the server's ids are UUIDs, so letters, digits and hyphens only. The
@@ -638,8 +687,46 @@ mod tests {
     }
 
     #[test]
+    fn the_list_query_asks_for_a_folder_the_starred_a_label_or_a_search() {
+        let q = |query: ListQuery, before: Option<&str>| {
+            let r = query.request(before);
+            r.query.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("&")
+        };
+        assert_eq!(q(ListQuery::default(), None), "folder=inbox&limit=30");
+        assert_eq!(q(ListQuery::folder("archive"), Some("c1")), "folder=archive&limit=30&before=c1");
+        assert_eq!(q(ListQuery { starred: true, ..ListQuery::default() }, None), "starred=true&limit=30");
+        assert_eq!(q(ListQuery { label_id: Some("l-1".into()), ..ListQuery::default() }, None), "label_id=l-1&limit=30");
+        // A label that is not an id is not sent (the list falls back to the folder).
+        assert_eq!(q(ListQuery { label_id: Some("a/b".into()), ..ListQuery::default() }, None), "folder=inbox&limit=30");
+        let search = ListQuery { search: Some("  from:alice rapport ".into()), folder: "sent".into(), ..ListQuery::default() };
+        assert_eq!(q(search, None), "folder=all&search=from:alice rapport&limit=30", "a search covers every folder");
+        assert_eq!(q(ListQuery { search: Some("  ".into()), ..ListQuery::default() }, None), "folder=inbox&limit=30", "a blank search is no search");
+    }
+
+    #[test]
+    fn labels_counters_and_drafts_parse() {
+        let labels: LabelList = serde_json::from_str(r#"{"labels":[{"id":"a","name":"Zèbre","is_system":false},{"id":"b","name":null},{"id":"c","name":"INBOX","is_system":true}]}"#).unwrap();
+        assert_eq!(labels.labels.len(), 3);
+        assert!(labels.labels[2].is_system);
+        let counts: Counts = serde_json::from_str(r#"{"unread":{"inbox":4,"spam":-2},"total":{"inbox":9}}"#).unwrap();
+        assert_eq!((counts.unread_in("inbox"), counts.unread_in("spam"), counts.unread_in("sent")), (4, 0, 0));
+        let none: Counts = serde_json::from_str(r#"{"unread":null}"#).unwrap();
+        assert_eq!(none.unread_in("inbox"), 0);
+        let drafts: DraftList = serde_json::from_str(
+            r#"{"drafts":[{"id":"d1","to_addresses":[{"name":"Léa","email":"lea@x.org"}],"cc_addresses":null,"subject":"Hello","body_html":"<p>Salut</p>","reply_to_id":"m9","updated_at":"2026-10-19T08:00:00Z","attachments":[]}]}"#,
+        )
+        .unwrap();
+        let row = drafts.drafts[0].as_row();
+        assert_eq!((row.id.as_str(), row.subject.as_str(), row.snippet.as_str()), ("d1", "Hello", "Salut"));
+        assert_eq!(row.last_sender_name, "Brouillon : Léa");
+        assert_eq!(row.last_sender_email, "lea@x.org");
+        assert_eq!(drafts.drafts[0].reply_to_id.as_deref(), Some("m9"));
+        assert!(drafts.drafts[0].cc.is_empty());
+    }
+
+    #[test]
     fn marking_read_posts_is_read_true_to_the_conversation() {
-        let req = mark_read_request("bd6b3e64-9e72-4685-b5eb-72a571737940");
+        let req = read_request("bd6b3e64-9e72-4685-b5eb-72a571737940", true);
         assert_eq!(req.method, kubuno_mobile_account::Method::POST);
         assert_eq!(req.path, "/api/v1/mail/threads/bd6b3e64-9e72-4685-b5eb-72a571737940/read");
         assert!(req.authenticated && req.query.is_empty() && req.idempotency_key.is_none());

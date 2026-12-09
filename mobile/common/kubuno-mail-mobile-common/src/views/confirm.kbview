@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Mail · Confirmation of a delete: a centred card over a dimmed backdrop (never a system dialog). The conversations go to
+  the trash, they are not destroyed. Data: confirm_title, confirm_message. Handlers: confirm_yes, confirm_no (cancel, and a
+  tap on the backdrop).
+-->
+<Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
+       Layout="Dock" BackColor="#73202124">
+  <Stack Dock="Fill" Justify="Center" CrossAlign="Center" Padding="24, 0, 24, 0">
+    <Stack BackColor="#FFFFFF" CornerRadius="12" Elevation="Lg" Width="320" Padding="20, 20, 20, 16" Gap="16">
+      <Label Text="{Bind confirm_title}" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Overflow="Wrap"/>
+      <Label Text="{Bind confirm_message}" Role="Body" ForeColor="#5F6368" Overflow="Wrap"/>
+      <Stack Direction="LeftToRight" Justify="End" CrossAlign="Center" Gap="8">
+        <Button x:Name="confirm_cancel" Text="Annuler" Variant="Ghost" Size="Sm" OnClick="confirm_no"/>
+        <Button x:Name="confirm_ok" Text="Supprimer" Variant="Danger" Size="Sm" OnClick="confirm_yes"/>
+      </Stack>
+    </Stack>
+  </Stack>
+</Panel>

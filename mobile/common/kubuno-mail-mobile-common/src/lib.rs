@@ -16,10 +16,12 @@
 // Clippy on the Android target wrongly reports the (already `const`) thread-local initializers as non-const.
 #![allow(clippy::missing_const_for_thread_local)]
 
+mod actions;
 mod compose;
 mod folders;
 mod net;
 mod preview;
+mod selection;
 mod text;
 #[cfg(test)]
 mod testing;
@@ -48,6 +50,14 @@ pub const SETTINGS: &str = include_str!("views/settings.kbview");
 pub const THREAD: &str = include_str!("views/thread.kbview");
 /// The `menu.kbview` screen: the folders and labels.
 pub const MENU: &str = include_str!("views/menu.kbview");
+/// The `confirm.kbview` screen: the confirmation of a delete.
+pub const CONFIRM: &str = include_str!("views/confirm.kbview");
+/// The `thread_menu.kbview` screen: the less frequent actions on a conversation.
+pub const THREAD_MENU: &str = include_str!("views/thread_menu.kbview");
+/// The `move.kbview` screen: where to move conversations to.
+pub const MOVE: &str = include_str!("views/move.kbview");
+/// The `labels.kbview` screen: the labels of conversations.
+pub const LABELS: &str = include_str!("views/labels.kbview");
 
 /// Where each wired screen sits in [`VIEWS`].
 const IDX_INBOX: usize = 0;
@@ -55,8 +65,12 @@ const IDX_COMPOSE: usize = 1;
 const IDX_SETTINGS: usize = 3;
 const IDX_THREAD: usize = 4;
 const IDX_MENU: usize = 5;
+const IDX_CONFIRM: usize = 6;
+const IDX_THREAD_MENU: usize = 7;
+const IDX_MOVE: usize = 8;
+const IDX_LABELS: usize = 9;
 /// Where the shared sign-in screens start in [`VIEWS`].
-const SIGNIN_FIRST: usize = 6;
+const SIGNIN_FIRST: usize = 10;
 
 /// Every screen: the app's own (the inbox first; the screens not wired yet stay for the next passes), then the shared
 /// sign-in screens of the core.
@@ -67,6 +81,10 @@ pub const VIEWS: &[&str] = &[
     SETTINGS,
     THREAD,
     MENU,
+    CONFIRM,
+    THREAD_MENU,
+    MOVE,
+    LABELS,
     kubuno_mobile_signin::SERVER,
     kubuno_mobile_signin::LOGIN,
     kubuno_mobile_signin::TOTP,
@@ -120,6 +138,12 @@ enum Screen {
     Account,
     /// The folders and labels.
     Menu,
+    /// The confirmation of a delete.
+    Confirm,
+    /// The sheets over the reader or the list: more actions, move to, labels.
+    ThreadMenu,
+    MoveSheet,
+    LabelSheet,
 }
 
 /// A message as the reader shows it: everything but the date is prepared once, when the conversation arrives, so a
@@ -203,6 +227,11 @@ struct State {
     drafts: Vec<DraftRecord>,
     /// The folder's conversations loaded so far, newest first.
     threads: Vec<ThreadSummary>,
+    /// The conversations selected in the list (their ids), and the delete that waits for a yes.
+    selection: Vec<String>,
+    confirm: Option<actions::Confirm>,
+    /// The screen a sheet goes back to.
+    sheet_back: Screen,
     /// Whether the server has conversations older than the last one loaded, and the cursor that asks for them.
     has_more: bool,
     cursor: Option<String>,
@@ -246,6 +275,9 @@ impl State {
             counts: None,
             drafts: Vec::new(),
             threads: Vec::new(),
+            selection: Vec::new(),
+            confirm: None,
+            sheet_back: Screen::Inbox,
             has_more: false,
             cursor: None,
             status: String::new(),
@@ -460,9 +492,10 @@ fn folder_of_name(name: &str) -> Option<Folder> {
     folders::MENU.iter().find(|f| format!("folder_{}", folder_key(f)) == name).cloned()
 }
 
-/// The data of the bottom bar and the folder menu.
+/// The data of the bottom bar and the folder menu, and of the sheets.
 trait NavScope {
     fn scope_nav(self, s: &State) -> Self;
+    fn with_sheets(self, s: &State) -> Self;
 }
 
 impl NavScope for Scope {
@@ -490,6 +523,10 @@ impl NavScope for Scope {
             })
             .collect();
         self.set("menu_has_labels", flag(!s.labels.is_empty())).list("menu_labels", labels)
+    }
+
+    fn with_sheets(self, s: &State) -> Self {
+        actions::sheet_scope(s, self)
     }
 }
 
@@ -536,11 +573,13 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
         .list("threads", s.threads.iter().map(|t| thread_row(t, clock)).collect())
         .set("thread_subject", if subject.is_empty() && s.open.is_some() { "(sans objet)".to_string() } else { subject })
         .set("thread_flagged", flag(s.open.as_ref().is_some_and(|t| t.is_starred)))
+        .set("thread_unflagged", flag(s.open.as_ref().is_some_and(|t| !t.is_starred)))
         .set("thread_has_status", flag(!thread_status.is_empty()))
         .set("thread_status", thread_status)
         .list("messages", messages)
         // The bottom bar, the folder menu and the labels.
         .scope_nav(s)
+        .with_sheets(s)
         // Compose.
         .set("compose_has_from", flag(s.sender.is_some()))
         .set("compose_from", s.sender.as_ref().map(|x| format!("De : {}", x.email)).unwrap_or_default())
@@ -578,6 +617,10 @@ fn view_index() -> usize {
         Screen::Compose => IDX_COMPOSE,
         Screen::Account => IDX_SETTINGS,
         Screen::Menu => IDX_MENU,
+        Screen::Confirm => IDX_CONFIRM,
+        Screen::ThreadMenu => IDX_THREAD_MENU,
+        Screen::MoveSheet => IDX_MOVE,
+        Screen::LabelSheet => IDX_LABELS,
     })
 }
 
@@ -601,6 +644,21 @@ fn on_event(ev: &TapEvent) {
             }
         }
         "open_label" => open_label(ev.item),
+        "toggle_star" => actions::toggle_star_open(),
+        "archive_thread" => actions::archive_open(),
+        "trash_thread" => actions::trash_open(),
+        "unread_thread" => actions::unread_open(),
+        "thread_menu" => actions::open_thread_menu(),
+        "close_sheet" => actions::close_sheet(),
+        "sheet_star" => actions::sheet_star(),
+        "sheet_unread" => actions::sheet_unread(),
+        "sheet_spam" => actions::sheet_spam(),
+        "sheet_move" => actions::open_move_sheet(),
+        "sheet_labels" => actions::open_label_sheet(),
+        "move_to" => actions::move_to(ev.name.as_deref()),
+        "toggle_label" => actions::toggle_label(ev.item),
+        "confirm_yes" => actions::confirm_trash(),
+        "confirm_no" => actions::cancel_confirm(),
         "open_menu" => open_menu(),
         "close_menu" => close_menu(),
         "open_compose" => open_compose(),
@@ -1198,6 +1256,8 @@ fn begin_sign_in() {
         s.session = None;
         s.screen = Screen::SignIn;
         s.folder = Folder::Inbox;
+        s.selection.clear();
+        s.confirm = None;
         s.labels.clear();
         s.counts = None;
         s.drafts.clear();
@@ -1390,6 +1450,11 @@ mod tests {
         assert_eq!(VIEWS[IDX_COMPOSE], COMPOSE);
         assert_eq!(VIEWS[IDX_SETTINGS], SETTINGS);
         assert_eq!(VIEWS[IDX_THREAD], THREAD);
+        assert_eq!(VIEWS[IDX_MENU], MENU);
+        assert_eq!(VIEWS[IDX_CONFIRM], CONFIRM);
+        assert_eq!(VIEWS[IDX_THREAD_MENU], THREAD_MENU);
+        assert_eq!(VIEWS[IDX_MOVE], MOVE);
+        assert_eq!(VIEWS[IDX_LABELS], LABELS);
         assert_eq!(VIEWS[SIGNIN_FIRST], kubuno_mobile_signin::SERVER);
         assert_eq!(VIEWS.len(), SIGNIN_FIRST + 3);
     }
@@ -1802,6 +1867,10 @@ mod tests {
             "/api/v1/mail/threads" => (200, threads_json(&["t1", "t2"], true, "2026-10-18T10:00:00.5Z")),
             "/api/v1/mail/threads/t1" => (200, detail_json("t1")),
             "/api/v1/mail/threads/t1/read" => (200, r#"{"unread_count":0}"#.to_string()),
+            p if p.starts_with("/api/v1/mail/threads/") && p.ends_with("/star") => (200, r#"{"is_starred":true}"#.to_string()),
+            p if p.starts_with("/api/v1/mail/threads/") && p.ends_with("/read") => (200, r#"{"unread_count":1}"#.to_string()),
+            p if p.starts_with("/api/v1/mail/threads/") && (p.ends_with("/move") || p.contains("/labels/")) => (200, r#"{"message":"ok"}"#.to_string()),
+            p if p.starts_with("/api/v1/mail/threads/") && p.matches('/').count() == 5 && p != "/api/v1/mail/threads/t1" && !p.ends_with("/nope") => (200, r#"{"message":"Thread supprimé"}"#.to_string()),
             "/api/v1/mail/accounts" => (200, accounts_json()),
             "/api/v1/mail/labels" => (
                 200,
@@ -2753,6 +2822,186 @@ mod tests {
         assert!(STATE.with(|s| s.borrow().threads.is_empty()), "the answer of the place left behind is ignored");
         finish_load(gen, Ok(ThreadPage::default()));
         assert_eq!(state_scope().text("status"), Some("Aucun message archivé."));
+    }
+
+    // ── Acting on conversations ───────────────────────────────────────────────────────────────────────────────────────
+
+    /// The writes (anything but a GET) the mock received, as `METHOD path`, oldest first.
+    fn writes(mock: &testing::Mock) -> Vec<String> {
+        mock.seen().into_iter().filter(|r| r.method != "GET").map(|r| format!("{} {}", r.method, r.target.trim_start_matches("/api/v1/mail"))).collect()
+    }
+
+    fn ids() -> Vec<String> {
+        STATE.with(|s| s.borrow().threads.iter().map(|t| t.id.clone()).collect())
+    }
+
+    fn flash() -> String {
+        state_scope().text("flash").unwrap_or_default().to_string()
+    }
+
+    /// The reader on conversation `id` (no fetch), over the list of `inbox_on`.
+    fn reader_on(id: &str) {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.open = s.threads.iter().find(|t| t.id == id).cloned();
+            s.screen = Screen::Thread;
+        });
+    }
+
+    #[test]
+    fn archiving_takes_the_row_out_at_once_and_tells_the_server() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        actions::apply(actions::Action::Move(actions::Dest::Archive), vec!["t0".into()]);
+        assert_eq!(ids(), ["t1"], "the row left before the server answered");
+        testing::wait_until(|| flash() == "Conversation archivée.");
+        assert_eq!(writes(&mock), ["POST /threads/t0/move"]);
+        let body = mock.seen().into_iter().find(|r| r.method == "POST").map(|r| r.json());
+        assert_eq!(body, Some(serde_json::json!({ "folder": "archive" })));
+        // From the archive itself, "archive" leaves the row where it is; from the starred list too.
+        go_folder(Folder::Archive);
+        STATE.with(|s| s.borrow_mut().threads = vec![thread("a1", "x", "A", "")]);
+        actions::apply(actions::Action::Move(actions::Dest::Archive), vec!["a1".into()]);
+        assert_eq!(ids(), ["a1"]);
+    }
+
+    #[test]
+    fn a_failed_move_puts_the_row_back_where_it_was_and_says_so() {
+        let _ui = testing::ui_lock();
+        let mock = testing::serve(|path, query| if path.ends_with("/move") { (500, r#"{"error":"INTERNAL"}"#.to_string()) } else { mail_routes(path, query) });
+        inbox_on(&mock.base);
+        STATE.with(|s| s.borrow_mut().threads = (0..4).map(|i| thread(&format!("t{i}"), "s", "A", "")).collect());
+        actions::apply(actions::Action::Move(actions::Dest::Spam), vec!["t1".into(), "t2".into()]);
+        assert_eq!(ids(), ["t0", "t3"]);
+        testing::wait_until(|| flash().starts_with("L'action a échoué"));
+        assert_eq!(ids(), ["t0", "t1", "t2", "t3"], "both rows are back, in their places");
+    }
+
+    #[test]
+    fn the_star_flips_at_once_and_the_servers_answer_settles_it() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        reader_on("t0");
+        on_event(&named("toggle_star", "star_off"));
+        assert!(STATE.with(|s| s.borrow().threads[0].is_starred && s.borrow().open.as_ref().is_some_and(|t| t.is_starred)));
+        assert_eq!((state_scope().text("thread_flagged"), state_scope().text("thread_unflagged")), (Some("1"), Some("")));
+        testing::wait_until(|| flash() == "Conversation suivie.");
+        assert_eq!(writes(&mock), ["POST /threads/t0/star"]);
+        // Starring what is starred already asks nothing.
+        actions::apply(actions::Action::SetStar(true), vec!["t0".into()]);
+        assert_eq!(writes(&mock).len(), 1);
+        // In the starred list, unstarring removes the row.
+        go_folder(Folder::Starred);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.threads = vec![ThreadSummary { is_starred: true, ..thread("s1", "x", "A", "") }];
+        });
+        actions::apply(actions::Action::SetStar(false), vec!["s1".into()]);
+        assert!(ids().is_empty());
+    }
+
+    #[test]
+    fn a_delete_asks_first_and_only_a_yes_puts_the_conversation_in_the_trash() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        reader_on("t0");
+        on_event(&named("trash_thread", "trash"));
+        assert_eq!(view_index(), IDX_CONFIRM);
+        let scope = state_scope();
+        assert_eq!((scope.text("confirm_title"), scope.text("confirm_message")), (Some("Supprimer la conversation ?"), Some("Elle sera placée dans la corbeille.")));
+        on_event(&tap("confirm_no"));
+        assert_eq!(screen(), Screen::Thread, "cancelled: back on the reader, nothing sent");
+        assert_eq!(ids(), ["t0", "t1"]);
+        assert!(writes(&mock).is_empty());
+        on_event(&named("trash_thread", "trash"));
+        on_event(&tap("confirm_yes"));
+        assert_eq!(screen(), Screen::Inbox, "the reader is left for the list");
+        assert_eq!(ids(), ["t1"]);
+        testing::wait_until(|| flash() == "Conversation placée dans la corbeille.");
+        assert_eq!(writes(&mock), ["DELETE /threads/t0"]);
+        // Several at once name their count.
+        actions::ask_trash(vec!["a".into(), "b".into(), "c".into()]);
+        assert_eq!(state_scope().text("confirm_title"), Some("Supprimer 3 conversations ?"));
+    }
+
+    #[test]
+    fn archive_unread_and_the_sheets_act_on_the_open_conversation() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        reader_on("t0");
+        on_event(&named("unread_thread", "unread"));
+        assert_eq!(screen(), Screen::Inbox);
+        assert_eq!(STATE.with(|s| s.borrow().threads[0].unread_count), 1, "marked unread at once");
+        testing::wait_until(|| flash() == "Conversation marquée comme non lue.");
+        assert_eq!(mock.seen().last().map(|r| (r.target.as_str(), r.json())), Some(("/api/v1/mail/threads/t0/read", serde_json::json!({ "is_read": false }))));
+
+        reader_on("t1");
+        on_event(&named("thread_menu", "more"));
+        assert_eq!(view_index(), IDX_THREAD_MENU);
+        assert_eq!(state_scope().text("sheet_star_label"), Some("Suivre"));
+        on_event(&named("sheet_move", "act_move"));
+        assert_eq!(view_index(), IDX_MOVE);
+        assert_eq!(state_scope().text("move_has_inbox"), Some(""), "the place the list shows is not offered");
+        assert_eq!(state_scope().text("move_has_spam"), Some("1"));
+        on_event(&named("move_to", "to_spam"));
+        assert_eq!(screen(), Screen::Inbox);
+        assert_eq!(ids(), ["t0"]);
+        testing::wait_until(|| flash() == "Conversation signalée comme spam.");
+        assert_eq!(writes(&mock).last().map(String::as_str), Some("POST /threads/t1/move"));
+        on_event(&tap("close_sheet"));
+        assert_eq!(screen(), Screen::Inbox);
+    }
+
+    #[test]
+    fn labels_are_added_and_removed_from_the_label_sheet() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        STATE.with(|s| s.borrow_mut().labels = vec![Label { id: "l1".into(), name: "Factures".into(), is_system: false }, Label { id: "l2".into(), name: "Voyages".into(), is_system: false }]);
+        reader_on("t0");
+        on_event(&tap("thread_menu"));
+        on_event(&named("sheet_labels", "act_labels"));
+        assert_eq!(view_index(), IDX_LABELS);
+        let checked = || state_scope().items("sheet_labels").expect("labels").iter().map(|l| l.text("label_checked").unwrap_or("?").to_string()).collect::<Vec<_>>();
+        assert_eq!(checked(), ["", ""]);
+        let mut row = tap("toggle_label");
+        row.item = Some(1);
+        on_event(&row);
+        assert_eq!(checked(), ["", "1"], "the sheet stays open and the check shows at once");
+        assert_eq!(view_index(), IDX_LABELS);
+        testing::wait_until(|| writes(&mock).len() == 1);
+        assert_eq!(writes(&mock), ["POST /threads/t0/labels/l2"]);
+        on_event(&row);
+        testing::wait_until(|| writes(&mock).len() == 2);
+        assert_eq!(writes(&mock)[1], "DELETE /threads/t0/labels/l2");
+        assert_eq!(checked(), ["", ""]);
+        // In a label's list, taking the label off removes the row.
+        go_folder(Folder::Label { id: "l1".into(), name: "Factures".into() });
+        STATE.with(|s| s.borrow_mut().threads = vec![ThreadSummary { labels: vec![Label { id: "l1".into(), name: "Factures".into(), is_system: false }], ..thread("f1", "x", "A", "") }]);
+        actions::apply(actions::Action::Label { id: "l1".into(), add: false }, vec!["f1".into()]);
+        assert!(ids().is_empty());
+    }
+
+    #[test]
+    fn what_leaves_the_list_and_what_has_nothing_to_do_is_decided_before_any_call() {
+        use actions::Dest;
+        assert!(actions::leaves_list_for_tests(&Folder::Inbox, Dest::Archive));
+        assert!(!actions::leaves_list_for_tests(&Folder::Archive, Dest::Archive));
+        assert!(actions::leaves_list_for_tests(&Folder::Spam, Dest::Inbox));
+        assert!(!actions::leaves_list_for_tests(&Folder::All, Dest::Trash));
+        assert!(!actions::leaves_list_for_tests(&Folder::Starred, Dest::Archive));
+        assert!(!actions::leaves_list_for_tests(&Folder::Label { id: "l".into(), name: "x".into() }, Dest::Spam));
+        // Nothing is asked of the server for an action without effect.
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        actions::apply(actions::Action::SetRead(true), vec!["t0".into(), "t1".into()]);
+        actions::apply(actions::Action::Label { id: "l1".into(), add: false }, vec!["t0".into()]);
+        assert!(writes(&mock).is_empty());
     }
 
     /// An ISO-8601 UTC timestamp for an epoch second (for the sample data of the PNG test).

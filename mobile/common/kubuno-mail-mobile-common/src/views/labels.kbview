@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Mail · Labels: a bottom sheet listing the user's labels with a check mark on the ones the conversation(s) carry; a tap
+  adds or removes the label. Data: sheet_has_labels, sheet_no_labels, and the "sheet_labels" list (label_name,
+  label_checked). Handlers: toggle_label (a row), close_sheet (a tap on the dimmed top).
+-->
+<Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
+       Layout="Dock" BackColor="#73202124">
+  <Stack Dock="Top" Height="120" OnClick="close_sheet"/>
+  <Stack Dock="Bottom" BackColor="#FFFFFF" CornerRadius="16" Padding="0, 8, 0, 12">
+    <Stack CrossAlign="Center" Padding="0, 0, 0, 2">
+      <Panel BackColor="#BDC1C6" CornerRadius="2" Width="40" Height="4"/>
+    </Stack>
+    <Label Text="Étiquettes" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Padding="16, 4, 16, 8"/>
+    <Label Visible="{Bind sheet_no_labels}" Text="Vous n'avez pas encore d'étiquette." Role="Body" ForeColor="#5F6368" Padding="16, 8, 16, 12"/>
+    <Stack Visible="{Bind sheet_has_labels}">
+      <Repeater Items="sheet_labels">
+        <Stack x:Name="label_toggle" OnClick="toggle_label" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+          <Icon Name="Bookmark" Size="20" ForeColor="#5F6368"/>
+          <Label Stack.Fill="true" Text="{Bind label_name}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+          <Icon Visible="{Bind label_checked}" Name="Check" Size="20" ForeColor="#1A73E8"/>
+        </Stack>
+      </Repeater>
+    </Stack>
+    <Separator/>
+    <Stack x:Name="labels_done" OnClick="close_sheet" Direction="LeftToRight" Justify="End" Padding="16, 8, 16, 0">
+      <Button Text="Terminé" Variant="Ghost" Size="Sm" OnClick="close_sheet"/>
+    </Stack>
+  </Stack>
+</Panel>

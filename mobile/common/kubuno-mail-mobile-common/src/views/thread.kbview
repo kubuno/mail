@@ -11,7 +11,9 @@
   it read on the server (the unread styling of its row in the list clears). The body is the message's text (an HTML
   body is shown as its text, cleaned of the Markdown marks the server's own text part carries; attachments are listed
   at the end of the body, their download is not wired).
-  Not wired yet: reply, archive, delete and mark unread (they change the mailbox further).
+  The action bar: archive (archive_thread), delete (trash_thread, after a confirmation), mark unread (unread_thread) and the
+  sheet of the other actions (thread_menu: star, move, labels, spam); the star beside the subject toggles
+  (toggle_star; thread_flagged / thread_unflagged pick the filled or the empty one). Reply is not wired yet.
   Shared vocabulary, light theme, logical px. Screen root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
@@ -22,9 +24,10 @@
       <IconButton x:Name="back" OnClick="close_thread" Icon="ArrowLeft" Diameter="40" IconSize="22" IconColor="#5F6368"/>
       <Panel Stack.Fill="true"/>
       <IconButton Icon="Reply" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <IconButton Icon="Archive" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <IconButton Icon="Trash2" Diameter="40" IconSize="20" IconColor="#5F6368"/>
-      <IconButton Icon="MailOpen" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="archive" OnClick="archive_thread" Icon="Archive" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="trash" OnClick="trash_thread" Icon="Trash2" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="unread" OnClick="unread_thread" Icon="MailOpen" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="more" OnClick="thread_menu" Icon="Ellipsis" Diameter="40" IconSize="20" IconColor="#5F6368"/>
     </Stack>
     <Separator/>
   </Stack>
@@ -34,7 +37,12 @@
 
       <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8" Padding="16, 12, 16, 12">
         <Label Stack.Fill="true" Text="{Bind thread_subject}" Role="Title" FontWeight="SemiBold" ForeColor="#202124" Overflow="Wrap"/>
-        <Icon Visible="{Bind thread_flagged}" Name="Star" Size="22" ForeColor="#F9AB00"/>
+        <Stack x:Name="star_on" Visible="{Bind thread_flagged}" OnClick="toggle_star" CrossAlign="Center" Justify="Center" Width="40" Height="40">
+          <Icon Name="Star" Size="22" ForeColor="#F9AB00"/>
+        </Stack>
+        <Stack x:Name="star_off" Visible="{Bind thread_unflagged}" OnClick="toggle_star" CrossAlign="Center" Justify="Center" Width="40" Height="40">
+          <Icon Name="Star" Size="22" ForeColor="#BDC1C6"/>
+        </Stack>
       </Stack>
       <Separator/>
 

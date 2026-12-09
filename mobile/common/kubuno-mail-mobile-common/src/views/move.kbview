@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Mail · Move to: a bottom sheet listing where the conversation(s) can go (the place they are in is left out). Data:
+  move_has_inbox, move_has_archive, move_has_spam (flags). Handlers: move_to (by x:Name to_inbox / to_archive / to_spam),
+  close_sheet. The trash has its own button (a delete asks first).
+-->
+<Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
+       Layout="Dock" BackColor="#73202124">
+  <Stack Dock="Top" Height="120" OnClick="close_sheet"/>
+  <Stack Dock="Bottom" BackColor="#FFFFFF" CornerRadius="16" Padding="0, 8, 0, 12">
+    <Stack CrossAlign="Center" Padding="0, 0, 0, 2">
+      <Panel BackColor="#BDC1C6" CornerRadius="2" Width="40" Height="4"/>
+    </Stack>
+    <Label Text="Déplacer vers" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Padding="16, 4, 16, 8"/>
+    <Stack x:Name="to_inbox" OnClick="move_to" Visible="{Bind move_has_inbox}" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="Inbox" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="Boîte de réception" Role="Body" ForeColor="#202124"/>
+    </Stack>
+    <Stack x:Name="to_archive" OnClick="move_to" Visible="{Bind move_has_archive}" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="Archive" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="Archives" Role="Body" ForeColor="#202124"/>
+    </Stack>
+    <Stack x:Name="to_spam" OnClick="move_to" Visible="{Bind move_has_spam}" Direction="LeftToRight" CrossAlign="Center" Gap="14" Height="52" Padding="16, 0, 16, 0">
+      <Icon Name="Flag" Size="20" ForeColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="Spam" Role="Body" ForeColor="#202124"/>
+    </Stack>
+  </Stack>
+</Panel>

@@ -6,13 +6,14 @@ use kubuno_mobile_render::{input_clear, input_focus, input_set_value, set_data};
 
 use crate::folders::Folder;
 use crate::net::{Address, Attachment, Counts, Label, MailMessage, ThreadSummary};
+use crate::actions::Confirm;
 use crate::{
-    build_scope, reader_from, text, time, Clock, Screen, Sender, State, FIELD_BODY, FIELD_SUBJECT, FIELD_TO, IDX_COMPOSE, IDX_INBOX, IDX_MENU,
-    IDX_SETTINGS, IDX_THREAD, STATE,
+    build_scope, reader_from, text, time, Clock, Screen, Sender, State, FIELD_BODY, FIELD_SUBJECT, FIELD_TO, IDX_COMPOSE, IDX_CONFIRM, IDX_INBOX,
+    IDX_LABELS, IDX_MENU, IDX_MOVE, IDX_SETTINGS, IDX_THREAD, IDX_THREAD_MENU, STATE,
 };
 
 /// The scenes, in the order the PNG files are numbered.
-pub const SCENES: &[&str] = &["inbox", "thread", "menu", "compose", "settings"];
+pub const SCENES: &[&str] = &["inbox", "thread", "menu", "thread-menu", "move", "labels", "confirm", "compose", "settings"];
 
 /// An ISO-8601 UTC timestamp for an epoch second.
 fn iso(epoch: i64) -> String {
@@ -115,7 +116,7 @@ pub fn preview_scene(index: usize) -> Option<usize> {
     let mut s = base_state();
     let view = match name {
         "inbox" => IDX_INBOX,
-        "thread" => {
+        "thread" | "thread-menu" | "move" | "labels" | "confirm" => {
             s.screen = Screen::Thread;
             s.open = s.threads.first().cloned();
             let mut first = sample_message(
@@ -128,7 +129,31 @@ pub fn preview_scene(index: usize) -> Option<usize> {
             first.attachments = vec![Attachment { name: "Rapport_T3_2026.pdf".into(), mime: "application/pdf".into(), size: 2_516_582 }];
             let second = sample_message("m2", "Camille Martin", "camille@kubuno.com", "Merci Alice ! Je regarde ça cet après-midi.", 3600);
             s.reader = reader_from(&[first, second]);
-            IDX_THREAD
+            s.sheet_back = Screen::Thread;
+            match name {
+                "thread-menu" => {
+                    s.screen = Screen::ThreadMenu;
+                    IDX_THREAD_MENU
+                }
+                "move" => {
+                    s.screen = Screen::MoveSheet;
+                    IDX_MOVE
+                }
+                "labels" => {
+                    s.screen = Screen::LabelSheet;
+                    if let Some(open) = s.open.as_mut() {
+                        open.labels = s.labels.iter().take(1).cloned().collect();
+                    }
+                    s.threads[0].labels = s.labels.iter().take(1).cloned().collect();
+                    IDX_LABELS
+                }
+                "confirm" => {
+                    s.screen = Screen::Confirm;
+                    s.confirm = Some(Confirm { ids: vec!["t1".into()], back: Screen::Thread });
+                    IDX_CONFIRM
+                }
+                _ => IDX_THREAD,
+            }
         }
         "menu" => {
             s.screen = Screen::Menu;
