@@ -10,6 +10,7 @@ number at release time, and CI publishes that section as the GitHub Release note
 ## [Unreleased]
 
 ### Changed
+- Visual Studio web projects (`.esproj`) now reference `Kubuno.Web.Sdk` 1.0.2, the version shipped with the Kubuno Visual Studio extension, which removes the MSB4240 conflicting-version warning when building a solution.
 - Rust projects now build with `Kubuno.Rust.Sdk` 1.1.2, which fixes the workspace build arguments being passed to cargo as a single argument.
 - Mobile app built on the Kubuno mobile crates 0.1.5-alpha. The inbox icon shows again in the inbox, menu and move views.
 - Mobile: the offline cache moved from the secure store to the app's private cache directory (the OS may clear it); what an earlier version stored is moved over and removed from the secure store. The app now builds on the shared mobile crates `mobile-v0.1.2-alpha` (tiny-skia 0.12).
