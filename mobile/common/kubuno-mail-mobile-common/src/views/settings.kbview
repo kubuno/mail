@@ -2,7 +2,8 @@
 <!--
   Mail · Settings - converted from SettingsScreen.kt (MailSettingsScreen). A minimal screen: the account, a
   shortcut to device accounts, and the app version. The account is data-bound: the app (lib.rs) publishes "initials",
-  "account_name", "account_email", "account_server" and "app_version", and handles close_account (back arrow) and
+  "account_name", "account_email", "account_server" and "app_version" (and the mail accounts: has_mail_accounts and the
+  "mail_accounts" list of mail_name, mail_email, mail_kind, mail_default), and handles close_account (back arrow) and
   sign_out. Not wired yet (read-only pass): the device accounts shortcut. Shared vocabulary, light theme, logical px.
   Root is a Panel.
 -->
@@ -33,6 +34,23 @@
         </Stack>
       </Stack>
       <Separator/>
+
+      <!-- The mailboxes the user sends from (the hosted one and any external account) -->
+      <Stack Visible="{Bind has_mail_accounts}" Gap="0">
+        <Label Text="BOÎTES DE MESSAGERIE" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8" Padding="16, 16, 16, 4"/>
+        <Repeater Items="mail_accounts">
+          <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10">
+            <Icon Name="Mail" Size="22" ForeColor="#5F6368"/>
+            <Stack Stack.Fill="true" Gap="2">
+              <Label Text="{Bind mail_name}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+              <Label Text="{Bind mail_email}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+              <Label Text="{Bind mail_kind}" Role="Meta" ForeColor="#80868B" Overflow="Ellipsis"/>
+            </Stack>
+            <Label Visible="{Bind mail_default}" Text="Par défaut" Role="Meta" FontWeight="SemiBold" ForeColor="#188038"/>
+          </Stack>
+          <Separator/>
+        </Repeater>
+      </Stack>
 
       <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 12, 16, 12">
         <Icon Name="UserCog" Size="22" ForeColor="#5F6368"/>

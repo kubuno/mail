@@ -218,6 +218,10 @@ pub fn preview_scene(index: usize) -> Option<usize> {
         }
         "settings" => {
             s.screen = Screen::Account;
+            s.accounts = vec![
+                crate::net::MailAccount { id: "a1".into(), name: "Camille Martin".into(), email_address: "camille@kubuno.com".into(), kind: "local".into(), is_default: true, is_active: true },
+                crate::net::MailAccount { id: "a2".into(), name: "Perso".into(), email_address: "camille.martin@exemple.fr".into(), kind: "external".into(), is_default: false, is_active: true },
+            ];
             IDX_SETTINGS
         }
         _ => return None,

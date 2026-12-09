@@ -774,6 +774,8 @@ fn build_base(s: &State, clock: Clock) -> Scope {
         .set("account_email", s.account_email.clone())
         .set("account_username", s.account_username.clone())
         .set("account_server", s.account_server.clone())
+        .set("has_mail_accounts", flag(!s.accounts.is_empty()))
+        .list("mail_accounts", account_rows(s))
         .set("app_version", format!("Kubuno Mail {}", env!("CARGO_PKG_VERSION")))
 }
 
@@ -1707,6 +1709,48 @@ fn finish_send(key: String, result: Result<(), ApiError>) {
 fn open_account() {
     STATE.with(|s| s.borrow_mut().screen = Screen::Account);
     publish();
+    refresh_accounts();
+}
+
+/// Ask the server for the user's mail accounts again (the settings list them), keeping the sender the user chose.
+fn refresh_accounts() {
+    let Some(api) = api() else { return };
+    let gen = STATE.with(|s| s.borrow().sender_gen);
+    spawn(async move {
+        let result = net::list_accounts(&api).await;
+        post_ui(move || {
+            if STATE.with(|s| s.borrow().sender_gen) != gen {
+                return; // the account changed meanwhile
+            }
+            if let Ok(accounts) = result {
+                STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    if s.sender.is_none() {
+                        s.sender = net::pick_sender(&accounts).map(|a| Sender { id: a.id.clone(), email: a.email_address.clone() });
+                    }
+                    s.sender_checked = true;
+                    s.accounts = accounts;
+                });
+                publish();
+            }
+        });
+    });
+}
+
+/// The rows of the settings' list of mail accounts.
+fn account_rows(s: &State) -> Vec<Scope> {
+    s.accounts
+        .iter()
+        .map(|a| {
+            let kind = if a.kind == "external" { "Compte externe" } else { "Boîte hébergée" };
+            let state = if a.is_active { kind.to_string() } else { format!("{kind} - désactivée") };
+            Scope::new()
+                .set("mail_name", if a.name.trim().is_empty() { a.email_address.clone() } else { a.name.clone() })
+                .set("mail_email", a.email_address.clone())
+                .set("mail_kind", state)
+                .set("mail_default", flag(a.is_default))
+        })
+        .collect()
 }
 
 fn close_account() {
@@ -3076,6 +3120,7 @@ mod tests {
         assert_eq!(THREAD.matches("<Repeater").count(), 2);
         assert_eq!(COMPOSE.matches("<Repeater").count(), 1);
         assert_eq!(SEARCH.matches("<Repeater").count(), 1);
+        assert_eq!(SETTINGS.matches("<Repeater").count(), 1);
         // The real star and paperclip, and the unread styling: a pair of labels each for the sender and the subject, one
         // bold for an unread conversation and one regular for a read one, plus the bound colours.
         for binding in [r#"Visible="{Bind flagged}""#, r#"Visible="{Bind has_attachments}""#, r#"BackColor="{Bind row_bg}""#, r#"BackColor="{Bind avatar_bg}""#, r#"ForeColor="{Bind date_color}""#] {
@@ -3747,6 +3792,23 @@ mod tests {
         assert_eq!(body["cc_addresses"][0]["email"], "lea@x.org");
         assert_eq!(body["bcc_addresses"][0]["email"], "bob@y.org");
         assert_eq!(input_value(FIELD_CC).as_deref(), Some(""), "the fields are emptied after the send");
+    }
+
+    #[test]
+    fn the_settings_list_the_mail_accounts() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        on_event(&tap("open_account"));
+        testing::wait_until(|| !STATE.with(|s| s.borrow().accounts.is_empty()));
+        let scope = state_scope();
+        assert_eq!(scope.text("has_mail_accounts"), Some("1"));
+        let rows = scope.items("mail_accounts").expect("rows");
+        let zoe = rows.iter().find(|r| r.text("mail_email") == Some("zoe@kubuno.test")).expect("the hosted mailbox");
+        assert_eq!(zoe.text("mail_kind"), Some("Boîte hébergée"));
+        let old = rows.iter().find(|r| r.text("mail_email") == Some("old@kubuno.test")).expect("the old one");
+        assert_eq!(old.text("mail_kind"), Some("Compte externe - désactivée"));
+        assert!(STATE.with(|s| s.borrow().sender.is_some()), "the sender is known once the accounts are");
     }
 
     // ── Offline cache, sync tick, notification hook ──────────────────────────────────────────────────────────────────
