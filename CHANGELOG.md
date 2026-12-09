@@ -1,4 +1,5 @@
-# Changelog
+# Changel- **Mobile app: every folder, the drafts and your labels.** The bottom bar now switches between the inbox, the starred conversations, the sent messages and the drafts, and the menu button opens the full list of places (inbox, starred, sent, drafts, archive, spam, trash, all messages) with their unread counters, followed by your labels; tapping a place or a label loads its conversations. The title of the list follows the place and an empty place says so. The screens can now be rendered with a populated sample mailbox (`render_views`).
+og
 
 All notable changes to **kubuno-mail** are documented in this file.
 

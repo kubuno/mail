@@ -17,7 +17,9 @@
 #![allow(clippy::missing_const_for_thread_local)]
 
 mod compose;
+mod folders;
 mod net;
+mod preview;
 mod text;
 #[cfg(test)]
 mod testing;
@@ -25,11 +27,14 @@ mod time;
 
 use std::cell::RefCell;
 
+pub use preview::{preview_scene, SCENES as PREVIEW_SCENES};
+
 use kubuno_mobile_account::{platform_store, spawn, ApiClient, ApiError, ErrorClass, Session};
 use kubuno_mobile_render::{input_blur, input_focus, input_set_value, input_value, post_ui, set_data, App, Scope, TapEvent};
 
 use compose::Draft;
-use net::{Address, MailAccount, MailMessage, ThreadDetail, ThreadPage, ThreadSummary};
+use folders::Folder;
+use net::{Address, Counts, DraftRecord, Label, MailAccount, MailMessage, ThreadDetail, ThreadPage, ThreadSummary};
 
 /// The `inbox.kbview` screen: the conversation list.
 pub const INBOX: &str = include_str!("views/inbox.kbview");
@@ -41,14 +46,17 @@ pub const SEARCH: &str = include_str!("views/search.kbview");
 pub const SETTINGS: &str = include_str!("views/settings.kbview");
 /// The `thread.kbview` screen: an opened conversation.
 pub const THREAD: &str = include_str!("views/thread.kbview");
+/// The `menu.kbview` screen: the folders and labels.
+pub const MENU: &str = include_str!("views/menu.kbview");
 
 /// Where each wired screen sits in [`VIEWS`].
 const IDX_INBOX: usize = 0;
 const IDX_COMPOSE: usize = 1;
 const IDX_SETTINGS: usize = 3;
 const IDX_THREAD: usize = 4;
+const IDX_MENU: usize = 5;
 /// Where the shared sign-in screens start in [`VIEWS`].
-const SIGNIN_FIRST: usize = 5;
+const SIGNIN_FIRST: usize = 6;
 
 /// Every screen: the app's own (the inbox first; the screens not wired yet stay for the next passes), then the shared
 /// sign-in screens of the core.
@@ -58,13 +66,11 @@ pub const VIEWS: &[&str] = &[
     SEARCH,
     SETTINGS,
     THREAD,
+    MENU,
     kubuno_mobile_signin::SERVER,
     kubuno_mobile_signin::LOGIN,
     kubuno_mobile_signin::TOTP,
 ];
-
-/// The title of the list (the only folder wired).
-const INBOX_TITLE: &str = "Boîte de réception";
 
 /// The most conversations the list keeps (older ones are not offered): the list holds what is on screen, no more.
 const MAX_THREADS: usize = 300;
@@ -112,6 +118,8 @@ enum Screen {
     Compose,
     /// The account (and the sign-out).
     Account,
+    /// The folders and labels.
+    Menu,
 }
 
 /// A message as the reader shows it: everything but the date is prepared once, when the conversation arrives, so a
@@ -186,7 +194,14 @@ struct State {
     account_username: String,
     account_server: String,
 
-    /// The inbox's conversations loaded so far, newest first.
+    /// The place the list shows.
+    folder: Folder,
+    /// The user's labels and the unread counters (menu), once the server has said.
+    labels: Vec<Label>,
+    counts: Option<Counts>,
+    /// The drafts behind the list while it shows the drafts (the rows are in `threads`).
+    drafts: Vec<DraftRecord>,
+    /// The folder's conversations loaded so far, newest first.
     threads: Vec<ThreadSummary>,
     /// Whether the server has conversations older than the last one loaded, and the cursor that asks for them.
     has_more: bool,
@@ -226,6 +241,10 @@ impl State {
             account_email: String::new(),
             account_username: String::new(),
             account_server: String::new(),
+            folder: Folder::Inbox,
+            labels: Vec::new(),
+            counts: None,
+            drafts: Vec::new(),
             threads: Vec::new(),
             has_more: false,
             cursor: None,
@@ -415,6 +434,65 @@ fn footer_text(s: &State) -> String {
     }
 }
 
+/// The colours of the active place and of the others.
+const NAV_ACTIVE: &str = "#1A73E8";
+const NAV_IDLE: &str = "#5F6368";
+const MENU_ACTIVE_BG: &str = "#E8F0FE";
+const MENU_IDLE_BG: &str = "#FFFFFF";
+
+/// The `x:Name` of a place's row in the bottom bar and the menu (`folder_inbox`...), the key of its bound data.
+fn folder_key(f: &Folder) -> &'static str {
+    match f {
+        Folder::Inbox => "inbox",
+        Folder::Starred => "starred",
+        Folder::Sent => "sent",
+        Folder::Drafts => "drafts",
+        Folder::Archive => "archive",
+        Folder::Spam => "spam",
+        Folder::Trash => "trash",
+        Folder::All => "all",
+        Folder::Label { .. } => "label",
+    }
+}
+
+/// The place a `folder_<key>` element names.
+fn folder_of_name(name: &str) -> Option<Folder> {
+    folders::MENU.iter().find(|f| format!("folder_{}", folder_key(f)) == name).cloned()
+}
+
+/// The data of the bottom bar and the folder menu.
+trait NavScope {
+    fn scope_nav(self, s: &State) -> Self;
+}
+
+impl NavScope for Scope {
+    fn scope_nav(mut self, s: &State) -> Self {
+        for f in &folders::MENU {
+            let key = folder_key(f);
+            let active = *f == s.folder;
+            let unread = f.server_folder().zip(s.counts.as_ref()).map_or(0, |(name, c)| c.unread_in(name));
+            self = self
+                .set(format!("tab_{key}"), if active { NAV_ACTIVE } else { NAV_IDLE })
+                .set(format!("tab_on_{key}"), flag(active))
+                .set(format!("tab_off_{key}"), flag(!active))
+                .set(format!("menu_bg_{key}"), if active { MENU_ACTIVE_BG } else { MENU_IDLE_BG })
+                .set(format!("menu_has_unread_{key}"), flag(unread > 0 && *f != Folder::All))
+                .set(format!("menu_unread_{key}"), if unread > 99 { "99+".to_string() } else { unread.to_string() });
+        }
+        let labels = s
+            .labels
+            .iter()
+            .map(|l| {
+                let active = matches!(&s.folder, Folder::Label { id, .. } if *id == l.id);
+                Scope::new()
+                    .set("label_name", text::truncate_chars(&text::one_line(&l.name), 60))
+                    .set("label_bg", if active { MENU_ACTIVE_BG } else { MENU_IDLE_BG })
+            })
+            .collect();
+        self.set("menu_has_labels", flag(!s.labels.is_empty())).list("menu_labels", labels)
+    }
+}
+
 /// The data the screens bind to, built from the state (pure, so it is unit-tested).
 fn build_scope(s: &State, clock: Clock) -> Scope {
     let (thread_status, messages) = match &s.reader {
@@ -447,7 +525,7 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
     let footer = footer_text(s);
 
     Scope::new()
-        .set("title", INBOX_TITLE)
+        .set("title", s.folder.title())
         .set("initials", text::initials(&s.account_label))
         .set("has_status", flag(!s.status.is_empty()))
         .set("status", s.status.clone())
@@ -461,6 +539,8 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
         .set("thread_has_status", flag(!thread_status.is_empty()))
         .set("thread_status", thread_status)
         .list("messages", messages)
+        // The bottom bar, the folder menu and the labels.
+        .scope_nav(s)
         // Compose.
         .set("compose_has_from", flag(s.sender.is_some()))
         .set("compose_from", s.sender.as_ref().map(|x| format!("De : {}", x.email)).unwrap_or_default())
@@ -497,6 +577,7 @@ fn view_index() -> usize {
         Screen::Thread => IDX_THREAD,
         Screen::Compose => IDX_COMPOSE,
         Screen::Account => IDX_SETTINGS,
+        Screen::Menu => IDX_MENU,
     })
 }
 
@@ -514,6 +595,14 @@ fn on_event(ev: &TapEvent) {
         "retry_thread" => retry_thread(),
         "refresh" => refresh(),
         "load_more" => load_more(),
+        "go_folder" => {
+            if let Some(f) = ev.name.as_deref().and_then(folder_of_name) {
+                go_folder(f);
+            }
+        }
+        "open_label" => open_label(ev.item),
+        "open_menu" => open_menu(),
+        "close_menu" => close_menu(),
         "open_compose" => open_compose(),
         "close_compose" => close_compose(),
         "compose_changed" => compose_changed(ev),
@@ -530,13 +619,14 @@ fn on_event(ev: &TapEvent) {
 /// The refresh button and a tap on the status line: reload the list (and let the last confirmation go).
 fn refresh() {
     STATE.with(|s| s.borrow_mut().flash.clear());
-    load_inbox();
+    load_list();
 }
 
-/// Load the inbox's newest conversations (`GET /threads?folder=inbox`): the loading line shows now (the rows already
-/// on screen stay while a reload runs); the real call runs on a worker and posts the page back, which replaces the
-/// list. Called on entering the app, and by the refresh button and a tap on the status line.
-fn load_inbox() {
+/// Load the newest conversations of the current place (`GET /threads?folder=...`, or the drafts): the loading line shows
+/// now (the rows already on screen stay while a reload runs); the real call runs on a worker and posts the page back,
+/// which replaces the list. Called on entering the app and a place, and by the refresh button and a tap on the status
+/// line.
+fn load_list() {
     let Some(api) = api() else { return };
     let gen = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -544,13 +634,34 @@ fn load_inbox() {
         s.loading_more = false;
         s.more_failed = false;
         s.status = String::from(if s.threads.is_empty() { "Chargement…" } else { "Actualisation…" });
-        s.list_gen
+        (s.list_gen, s.folder.clone())
     });
     publish();
+    let (gen, folder) = gen;
     spawn(async move {
-        let result = net::list_threads(&api, net::INBOX_FOLDER, None).await;
-        post_ui(move || finish_load(gen, result));
+        if folder.is_drafts() {
+            let result = net::list_drafts(&api).await;
+            post_ui(move || finish_drafts(gen, result));
+        } else {
+            let result = net::list_threads(&api, &folder.query(), None).await;
+            post_ui(move || finish_load(gen, result));
+        }
     });
+}
+
+/// The drafts arrived: keep them (a resume needs the whole draft) and show them as the list's rows.
+fn finish_drafts(gen: u64, result: Result<Vec<DraftRecord>, ApiError>) {
+    if STATE.with(|s| s.borrow().list_gen) != gen {
+        return;
+    }
+    match result {
+        Ok(drafts) => {
+            let page = ThreadPage { threads: drafts.iter().map(DraftRecord::as_row).collect(), has_more: false, cursor: None };
+            STATE.with(|s| s.borrow_mut().drafts = drafts);
+            finish_load(gen, Ok(page));
+        }
+        Err(e) => finish_load(gen, Err(e)),
+    }
 }
 
 fn finish_load(gen: u64, result: Result<ThreadPage, ApiError>) {
@@ -561,7 +672,7 @@ fn finish_load(gen: u64, result: Result<ThreadPage, ApiError>) {
         Ok(page) => STATE.with(|s| {
             let mut s = s.borrow_mut();
             log::info!("KUBUNO: inbox loaded: {} conversations (more: {})", page.threads.len(), page.has_more);
-            s.status = if page.threads.is_empty() { "Aucun message dans la boîte de réception.".into() } else { String::new() };
+            s.status = if page.threads.is_empty() { s.folder.empty_text() } else { String::new() };
             s.has_more = page.has_more && page.cursor.is_some();
             s.cursor = page.cursor;
             s.threads = page.threads;
@@ -569,7 +680,7 @@ fn finish_load(gen: u64, result: Result<ThreadPage, ApiError>) {
         Err(e) if session_expired(&e) => return begin_sign_in(),
         Err(e) => {
             log::warn!("KUBUNO: inbox listing failed: {e}");
-            STATE.with(|s| s.borrow_mut().status = "Impossible de charger la boîte de réception. Touchez pour réessayer.".into());
+            STATE.with(|s| s.borrow_mut().status = "Impossible de charger la liste. Touchez pour réessayer.".into());
         }
     }
     publish();
@@ -585,12 +696,12 @@ fn load_more() {
         }
         s.loading_more = true;
         s.more_failed = false;
-        Some((s.cursor.clone().unwrap_or_default(), s.list_gen))
+        Some((s.cursor.clone().unwrap_or_default(), s.list_gen, s.folder.query()))
     });
-    let Some((cursor, gen)) = started else { return };
+    let Some((cursor, gen, query)) = started else { return };
     publish();
     spawn(async move {
-        let result = net::list_threads(&api, net::INBOX_FOLDER, Some(&cursor)).await;
+        let result = net::list_threads(&api, &query, Some(&cursor)).await;
         post_ui(move || finish_more(gen, cursor, result));
     });
 }
@@ -625,6 +736,80 @@ fn finish_more(gen: u64, asked: String, result: Result<ThreadPage, ApiError>) {
         }
     }
     publish();
+}
+
+// ── The places: folders, labels, the menu ───────────────────────────────────────────────────────────────────────────
+
+/// Show another place: the list empties (the rows were another place's) and loads, back on the list screen.
+fn go_folder(folder: Folder) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.screen = Screen::Inbox;
+        s.flash.clear();
+        if s.folder != folder {
+            s.folder = folder;
+            s.threads.clear();
+            s.drafts.clear();
+            s.has_more = false;
+            s.cursor = None;
+            s.status.clear();
+        }
+    });
+    load_list();
+    load_counts();
+}
+
+/// A label of the menu was tapped (`ev.item` is its row).
+fn open_label(item: Option<usize>) {
+    let label = STATE.with(|s| item.and_then(|i| s.borrow().labels.get(i).cloned()));
+    if let Some(label) = label {
+        go_folder(Folder::of_label(&label));
+    }
+}
+
+/// The menu button: the folders and labels (the labels and the counters are asked again).
+fn open_menu() {
+    STATE.with(|s| s.borrow_mut().screen = Screen::Menu);
+    publish();
+    load_labels();
+    load_counts();
+}
+
+fn close_menu() {
+    STATE.with(|s| s.borrow_mut().screen = Screen::Inbox);
+    publish();
+}
+
+/// Ask for the user's labels (`GET /labels`).
+fn load_labels() {
+    let Some(api) = api() else { return };
+    spawn(async move {
+        let result = net::list_labels(&api).await;
+        post_ui(move || match result {
+            Ok(labels) => {
+                STATE.with(|s| s.borrow_mut().labels = labels);
+                publish();
+            }
+            Err(e) if session_expired(&e) => begin_sign_in(),
+            Err(e) => log::warn!("KUBUNO: labels failed: {e}"),
+        });
+    });
+}
+
+/// Ask for the unread counters (`GET /counts`).
+fn load_counts() {
+    let Some(api) = api() else { return };
+    spawn(async move {
+        let result = net::get_counts(&api).await;
+        post_ui(move || match result {
+            Ok(counts) => {
+                STATE.with(|s| s.borrow_mut().counts = Some(counts));
+                publish();
+            }
+            Err(e) if session_expired(&e) => begin_sign_in(),
+            Err(e) => log::warn!("KUBUNO: counts failed: {e}"),
+        });
+    });
 }
 
 // ── Reading a conversation ────────────────────────────────────────────────────────────────────────────────────────
@@ -977,7 +1162,7 @@ fn finish_send(key: String, result: Result<(), ApiError>) {
                 reset_compose_fields();
             }
             publish();
-            load_inbox();
+            load_list();
         }
         Err(e) if session_expired(&e) => begin_sign_in(),
         Err(e) => {
@@ -1012,6 +1197,10 @@ fn begin_sign_in() {
         let mut s = s.borrow_mut();
         s.session = None;
         s.screen = Screen::SignIn;
+        s.folder = Folder::Inbox;
+        s.labels.clear();
+        s.counts = None;
+        s.drafts.clear();
         s.threads.clear();
         s.has_more = false;
         s.cursor = None;
@@ -1046,8 +1235,10 @@ fn signed_in(session: Session) {
         s.session = Some(session);
         s.screen = Screen::Inbox;
     });
-    load_inbox();
+    load_list();
     load_sender();
+    load_labels();
+    load_counts();
     refresh_profile();
 }
 
@@ -1147,6 +1338,8 @@ mod tests {
             unread_count: 0,
             has_attachments: false,
             is_starred: false,
+            labels: Vec::new(),
+            folders: Vec::new(),
         }
     }
 
@@ -1231,6 +1424,7 @@ mod tests {
         assert_eq!((row.text("flagged"), row.text("has_attachments")), (Some("1"), Some("1")));
         assert_eq!((row.text("date_color"), row.text("row_bg")), (Some(DATE_UNREAD), Some(ROW_UNREAD)));
         assert_eq!(scope.text("title"), Some("Boîte de réception"));
+        assert_eq!(scope.text("tab_inbox"), Some(NAV_ACTIVE));
         assert_eq!(scope.text("initials"), Some("ZT"));
     }
 
@@ -1609,6 +1803,18 @@ mod tests {
             "/api/v1/mail/threads/t1" => (200, detail_json("t1")),
             "/api/v1/mail/threads/t1/read" => (200, r#"{"unread_count":0}"#.to_string()),
             "/api/v1/mail/accounts" => (200, accounts_json()),
+            "/api/v1/mail/labels" => (
+                200,
+                r#"{"labels":[{"id":"l2","name":"Voyages","is_system":false},{"id":"l0","name":"INBOX","is_system":true},{"id":"l1","name":"factures","is_system":false}]}"#.to_string(),
+            ),
+            "/api/v1/mail/counts" => (200, r#"{"unread":{"inbox":3,"spam":120,"sent":0},"total":{"inbox":9}}"#.to_string()),
+            "/api/v1/mail/drafts" => (
+                200,
+                r#"{"drafts":[{"id":"d1","account_id":"acc-1","to_addresses":[{"name":"Alice Nguyen","email":"alice@kubuno.test"}],"cc_addresses":[],"bcc_addresses":[],
+                    "subject":"Planning","body_html":"<p>Bonjour Alice</p>","reply_to_id":null,"attachments":[],"updated_at":"2026-10-19T08:00:00Z"},
+                  {"id":"d2","to_addresses":null,"subject":null,"body_html":null,"updated_at":"2026-10-18T08:00:00Z"}]}"#
+                    .to_string(),
+            ),
             "/api/v1/mail/send" => (200, r#"{"message":"Message envoyé"}"#.to_string()),
             "/api/v1/me" => (200, r#"{"user":{"id":"u-test","email":"zoe@kubuno.test","display_name":"Zoé Test","username":"zoe"}}"#.to_string()),
             _ => (404, r#"{"error":"NOT_FOUND","message":"no such route"}"#.to_string()),
@@ -1639,7 +1845,7 @@ mod tests {
 
         let first = testing::block_on({
             let api = api.clone();
-            async move { net::list_threads(&api, "inbox", None).await }
+            async move { net::list_threads(&api, &net::ListQuery::folder("inbox"), None).await }
         })
         .expect("first page");
         assert_eq!(first.threads.len(), 2);
@@ -1649,7 +1855,7 @@ mod tests {
 
         let second = testing::block_on({
             let (api, cursor) = (api.clone(), first.cursor.clone().expect("cursor"));
-            async move { net::list_threads(&api, "inbox", Some(&cursor)).await }
+            async move { net::list_threads(&api, &net::ListQuery::folder("inbox"), Some(&cursor)).await }
         })
         .expect("second page");
         assert_eq!(second.threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t3", "t4"]);
@@ -1746,7 +1952,7 @@ mod tests {
         assert_eq!(writes[0].json(), serde_json::json!({ "is_read": true }));
         assert!(writes[0].bearer && writes[0].device_key);
         assert!(seen.iter().filter(|r| r.method == "GET").all(|r| {
-            r.target.starts_with("/api/v1/mail/threads") || r.target == "/api/v1/me" || r.target == "/api/v1/mail/accounts"
+            ["/api/v1/me", "/api/v1/mail/accounts", "/api/v1/mail/labels", "/api/v1/mail/counts"].contains(&r.target.as_str()) || r.target.starts_with("/api/v1/mail/threads")
         }), "{seen:?}");
         assert_eq!(state_scope().items("threads").expect("threads")[0].text("unread"), Some(""), "the server's answer keeps it read");
     }
@@ -1762,7 +1968,7 @@ mod tests {
             s.session = Some(testing::test_session(&mock.base));
             s.screen = Screen::Inbox;
         });
-        load_inbox();
+        load_list();
         testing::wait_until(|| screen() == Screen::SignIn);
         assert!(STATE.with(|s| s.borrow().threads.is_empty() && s.borrow().session.is_none()));
         assert_eq!(view_index(), SIGNIN_FIRST);
@@ -2445,6 +2651,108 @@ mod tests {
         });
         shot("compose-error", COMPOSE);
         kubuno_mobile_render::input_clear();
+    }
+
+    // ── The folders, the labels and the menu ──────────────────────────────────────────────────────────────────────────
+
+    fn named(handler: &str, name: &str) -> TapEvent {
+        TapEvent { name: Some(name.to_string()), ..tap(handler) }
+    }
+
+    /// A signed-in inbox against the mock `base`.
+    fn inbox_on(base: &str) {
+        inbox(2);
+        STATE.with(|s| s.borrow_mut().session = Some(testing::test_session(base)));
+    }
+
+    /// The conversation listings the mock received (their query strings), oldest first.
+    fn listings(mock: &testing::Mock) -> Vec<String> {
+        mock.seen().into_iter().filter(|r| r.target.starts_with("/api/v1/mail/threads?")).map(|r| r.target).collect()
+    }
+
+    #[test]
+    fn a_place_of_the_bottom_bar_loads_its_own_list() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        on_event(&named("go_folder", "folder_sent"));
+        assert_eq!(STATE.with(|s| s.borrow().folder.clone()), Folder::Sent);
+        assert!(STATE.with(|s| s.borrow().threads.is_empty()), "the rows of the other place are gone at once");
+        let scope = state_scope();
+        assert_eq!(scope.text("title"), Some("Envoyés"));
+        assert_eq!((scope.text("tab_sent"), scope.text("tab_inbox")), (Some(NAV_ACTIVE), Some(NAV_IDLE)));
+        assert_eq!((scope.text("tab_on_sent"), scope.text("tab_off_sent"), scope.text("tab_on_inbox")), (Some("1"), Some(""), Some("")));
+        testing::wait_until(|| STATE.with(|s| s.borrow().threads.len() == 2));
+        assert_eq!(listings(&mock), ["/api/v1/mail/threads?folder=sent&limit=30"]);
+
+        on_event(&named("go_folder", "folder_starred"));
+        testing::wait_until(|| listings(&mock).len() == 2);
+        assert_eq!(listings(&mock)[1], "/api/v1/mail/threads?starred=true&limit=30");
+        on_event(&named("go_folder", "folder_trash"));
+        testing::wait_until(|| listings(&mock).len() == 3);
+        assert_eq!(listings(&mock)[2], "/api/v1/mail/threads?folder=trash&limit=30");
+        on_event(&named("go_folder", "folder_nonsense"));
+        assert_eq!(STATE.with(|s| s.borrow().folder.clone()), Folder::Trash, "an unknown place changes nothing");
+    }
+
+    #[test]
+    fn the_menu_lists_the_labels_and_the_unread_counters_and_a_label_opens_its_conversations() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        on_event(&tap("open_menu"));
+        assert_eq!(view_index(), IDX_MENU);
+        testing::wait_until(|| STATE.with(|s| !s.borrow().labels.is_empty() && s.borrow().counts.is_some()));
+        let scope = state_scope();
+        let names: Vec<&str> = scope.items("menu_labels").expect("labels").iter().filter_map(|l| l.text("label_name")).collect();
+        assert_eq!(names, ["factures", "Voyages"], "the user's labels by name, the system ones left out");
+        assert_eq!((scope.text("menu_has_labels"), scope.text("menu_has_unread_inbox"), scope.text("menu_unread_inbox")), (Some("1"), Some("1"), Some("3")));
+        assert_eq!(scope.text("menu_unread_spam"), Some("99+"));
+        assert_eq!(scope.text("menu_has_unread_sent"), Some(""), "a folder with nothing unread shows no counter");
+        assert_eq!(scope.text("menu_bg_inbox"), Some(MENU_ACTIVE_BG));
+
+        let mut tapped = tap("open_label");
+        tapped.item = Some(1);
+        on_event(&tapped);
+        assert_eq!(screen(), Screen::Inbox, "the label's list is shown");
+        assert_eq!(STATE.with(|s| s.borrow().folder.clone()), Folder::Label { id: "l2".into(), name: "Voyages".into() });
+        assert_eq!(state_scope().text("title"), Some("Voyages"));
+        testing::wait_until(|| !listings(&mock).is_empty());
+        assert_eq!(listings(&mock)[0], "/api/v1/mail/threads?label_id=l2&limit=30");
+        on_event(&tap("open_menu"));
+        on_event(&tap("close_menu"));
+        assert_eq!(screen(), Screen::Inbox);
+    }
+
+    #[test]
+    fn the_drafts_are_listed_as_rows() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        on_event(&named("go_folder", "folder_drafts"));
+        testing::wait_until(|| STATE.with(|s| s.borrow().threads.len() == 2));
+        let scope = state_scope();
+        let rows = scope.items("threads").expect("rows");
+        assert_eq!(rows[0].text("sender"), Some("Brouillon : Alice Nguyen"));
+        assert_eq!(rows[0].text("subject"), Some("Planning"));
+        assert_eq!(rows[0].text("snippet"), Some("Bonjour Alice"));
+        assert_eq!(rows[1].text("sender"), Some("Brouillon : (sans destinataire)"));
+        assert_eq!(rows[1].text("subject"), Some("(sans objet)"));
+        assert_eq!(STATE.with(|s| s.borrow().drafts.len()), 2);
+        assert!(listings(&mock).is_empty(), "the drafts have their own endpoint, not the conversation listing");
+    }
+
+    #[test]
+    fn an_empty_place_says_so_and_a_reply_for_another_place_is_dropped() {
+        let _ui = testing::ui_lock();
+        inbox(1);
+        go_folder(Folder::Archive); // no session: nothing is asked, the list is empty
+        assert!(STATE.with(|s| s.borrow().threads.is_empty()));
+        let gen = STATE.with(|s| s.borrow().list_gen);
+        finish_load(gen.wrapping_sub(1), Ok(page(&["old"], false, None)));
+        assert!(STATE.with(|s| s.borrow().threads.is_empty()), "the answer of the place left behind is ignored");
+        finish_load(gen, Ok(ThreadPage::default()));
+        assert_eq!(state_scope().text("status"), Some("Aucun message archivé."));
     }
 
     /// An ISO-8601 UTC timestamp for an epoch second (for the sample data of the PNG test).

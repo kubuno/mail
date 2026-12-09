@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Mail · Folders and labels (the web's sidebar, as a full screen): the system places (inbox, starred, sent, drafts, archive,
+  spam, trash, all) with their unread counters, then the user's labels. A tap opens the place's list.
+  Data: menu_bg_<place> (the active place's pale blue), menu_has_unread_<place> + menu_unread_<place>, menu_has_labels and
+  the "menu_labels" list (label_name, label_bg). Handlers: close_menu (back arrow), go_folder (by x:Name folder_<place>),
+  open_label (a label row).
+  Shared vocabulary, light theme, logical px. Root is a Panel.
+-->
+<Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
+       Layout="Dock" BackColor="#FFFFFF">
+
+  <Stack Dock="Top">
+    <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8" Height="56" Padding="8, 0, 12, 0" BackColor="#FFFFFF">
+      <IconButton x:Name="back" OnClick="close_menu" Icon="ArrowLeft" Diameter="40" IconSize="22" IconColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="Kubuno Mail" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124"/>
+    </Stack>
+    <Separator/>
+  </Stack>
+
+  <ScrollArea Dock="Fill">
+    <Stack Gap="0" Padding="0, 8, 0, 24">
+      <Stack x:Name="folder_inbox" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_inbox}">
+        <Icon Name="Inbox" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Boîte de réception" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_inbox}" Text="{Bind menu_unread_inbox}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+      <Stack x:Name="folder_starred" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_starred}">
+        <Icon Name="Star" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Suivis" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_starred}" Text="{Bind menu_unread_starred}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+      <Stack x:Name="folder_sent" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_sent}">
+        <Icon Name="Send" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Envoyés" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_sent}" Text="{Bind menu_unread_sent}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+      <Stack x:Name="folder_drafts" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_drafts}">
+        <Icon Name="FilePen" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Brouillons" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_drafts}" Text="{Bind menu_unread_drafts}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+      <Separator/>
+      <Stack x:Name="folder_archive" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_archive}">
+        <Icon Name="Archive" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Archives" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_archive}" Text="{Bind menu_unread_archive}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+      <Stack x:Name="folder_spam" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_spam}">
+        <Icon Name="Flag" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Spam" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_spam}" Text="{Bind menu_unread_spam}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+      <Stack x:Name="folder_trash" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_trash}">
+        <Icon Name="Trash2" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Corbeille" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_trash}" Text="{Bind menu_unread_trash}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+      <Stack x:Name="folder_all" OnClick="go_folder" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="52" Padding="20, 0, 16, 0" BackColor="{Bind menu_bg_all}">
+        <Icon Name="Mail" Size="20" ForeColor="#5F6368"/>
+        <Label Stack.Fill="true" Text="Tous les messages" Role="Body" ForeColor="#202124"/>
+        <Label Visible="{Bind menu_has_unread_all}" Text="{Bind menu_unread_all}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
+
+      <Stack Visible="{Bind menu_has_labels}" Gap="0">
+        <Separator/>
+        <Label Text="ÉTIQUETTES" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8" Padding="20, 14, 16, 4"/>
+        <Repeater Items="menu_labels">
+          <Stack x:Name="label_row" OnClick="open_label" Direction="LeftToRight" CrossAlign="Center" Gap="16" Height="48" Padding="20, 0, 16, 0" BackColor="{Bind label_bg}">
+            <Icon Name="Bookmark" Size="20" ForeColor="#5F6368"/>
+            <Label Stack.Fill="true" Text="{Bind label_name}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+          </Stack>
+        </Repeater>
+      </Stack>
+    </Stack>
+  </ScrollArea>
+
+</Panel>

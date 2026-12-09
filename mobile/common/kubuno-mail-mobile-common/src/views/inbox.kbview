@@ -14,8 +14,9 @@
   unread flag is set, one regular shown while the read flag is), the white row and the blue date; a starred one by a
   star and one with attachments by a paperclip, each shown by its own Visible flag.
 
-  Handlers: open_thread, refresh, load_more, open_account, open_compose (the pencil button).
-  Not wired yet: the menu, search, the other folders (bottom nav), swipe actions.
+  The title is the place's (folder, starred, drafts, label). The bottom bar (go_folder, by x:Name folder_<place>) shows the active
+  place in blue through the flags tab_on_<place> / tab_off_<place> and the bound label colour tab_<place>.
+  Handlers: open_thread, refresh, load_more, open_account, open_compose (the pencil button), open_menu, go_folder.
   Shared vocabulary, light theme, logical px (~390 wide). Screen root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
@@ -23,7 +24,7 @@
 
   <Stack Dock="Top">
     <Stack Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 10, 0" BackColor="#FFFFFF">
-      <IconButton Icon="Menu" Diameter="40" IconSize="22" IconColor="#5F6368"/>
+      <IconButton x:Name="menu_button" OnClick="open_menu" Icon="Menu" Diameter="40" IconSize="22" IconColor="#5F6368"/>
       <Label Stack.Fill="true" Text="{Bind title}" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis" Padding="6, 0, 0, 0"/>
       <IconButton Icon="Search" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="refresh_button" OnClick="refresh" Icon="RefreshCw" Diameter="40" IconSize="20" IconColor="#5F6368"/>
@@ -39,21 +40,25 @@
   <Stack Dock="Bottom">
     <Separator/>
     <Stack Direction="LeftToRight" CrossAlign="Center" Height="60" BackColor="#FFFFFF">
-      <Stack Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
-        <Icon Name="Inbox" Size="22" ForeColor="#1A73E8"/>
-        <Label Text="Réception" Role="Caption" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      <Stack x:Name="folder_inbox" OnClick="go_folder" Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
+        <Icon Visible="{Bind tab_on_inbox}" Name="Inbox" Size="22" ForeColor="#1A73E8"/>
+        <Icon Visible="{Bind tab_off_inbox}" Name="Inbox" Size="22" ForeColor="#5F6368"/>
+        <Label Text="Réception" Role="Caption" ForeColor="{Bind tab_inbox}"/>
       </Stack>
-      <Stack Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
-        <Icon Name="Star" Size="22" ForeColor="#5F6368"/>
-        <Label Text="Suivis" Role="Caption" ForeColor="#5F6368"/>
+      <Stack x:Name="folder_starred" OnClick="go_folder" Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
+        <Icon Visible="{Bind tab_on_starred}" Name="Star" Size="22" ForeColor="#1A73E8"/>
+        <Icon Visible="{Bind tab_off_starred}" Name="Star" Size="22" ForeColor="#5F6368"/>
+        <Label Text="Suivis" Role="Caption" ForeColor="{Bind tab_starred}"/>
       </Stack>
-      <Stack Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
-        <Icon Name="Send" Size="22" ForeColor="#5F6368"/>
-        <Label Text="Envoyés" Role="Caption" ForeColor="#5F6368"/>
+      <Stack x:Name="folder_sent" OnClick="go_folder" Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
+        <Icon Visible="{Bind tab_on_sent}" Name="Send" Size="22" ForeColor="#1A73E8"/>
+        <Icon Visible="{Bind tab_off_sent}" Name="Send" Size="22" ForeColor="#5F6368"/>
+        <Label Text="Envoyés" Role="Caption" ForeColor="{Bind tab_sent}"/>
       </Stack>
-      <Stack Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
-        <Icon Name="FilePen" Size="22" ForeColor="#5F6368"/>
-        <Label Text="Brouillons" Role="Caption" ForeColor="#5F6368"/>
+      <Stack x:Name="folder_drafts" OnClick="go_folder" Stack.Fill="true" CrossAlign="Center" Gap="2" Padding="8, 6, 8, 6">
+        <Icon Visible="{Bind tab_on_drafts}" Name="FilePen" Size="22" ForeColor="#1A73E8"/>
+        <Icon Visible="{Bind tab_off_drafts}" Name="FilePen" Size="22" ForeColor="#5F6368"/>
+        <Label Text="Brouillons" Role="Caption" ForeColor="{Bind tab_drafts}"/>
       </Stack>
     </Stack>
   </Stack>

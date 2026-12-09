@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use kubuno_mobile_render::{render_view, FontHandle};
-use kubuno_mail_mobile_common::{setup, VIEWS};
+use kubuno_mail_mobile_common::{preview_scene, setup, PREVIEW_SCENES, VIEWS};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -30,11 +30,13 @@ fn main() {
 
     // Register what the screens need, as the shell does before the first frame.
     setup();
-    for (i, src) in VIEWS.iter().enumerate() {
+    // Each scene fills the app with sample data (a populated mailbox) and names the screen that shows it.
+    for (i, scene) in PREVIEW_SCENES.iter().enumerate() {
         let t = std::time::Instant::now();
-        let pm = render_view(src, width, height, Some(&font), None).expect("render");
+        let view = preview_scene(i).expect("a scene of the list");
+        let pm = render_view(VIEWS[view], width, height, Some(&font), None).expect("render");
         let path = out.join(format!("mail-{i:02}.png"));
         pm.save_png(&path).expect("save png");
-        println!("mail-{i:02}: {:?}", t.elapsed());
+        println!("mail-{i:02} ({scene}): {:?}", t.elapsed());
     }
 }

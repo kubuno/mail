@@ -12,7 +12,7 @@
 //! new message ([`send_mail`]) and marking a conversation read ([`mark_thread_read`]).
 
 use kubuno_mobile_account::{ApiClient, ApiError, ApiRequest};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 /// The conversations endpoint, under the server base URL (the core proxies the module at `/api/v1/mail/`).
@@ -27,8 +27,14 @@ const SEND: &str = "/api/v1/mail/send";
 /// How many conversations one page of the list asks for (the server's default is 50 and its ceiling 100).
 pub const PAGE_SIZE: u32 = 30;
 
-/// The folder the list shows.
-pub const INBOX_FOLDER: &str = "inbox";
+/// The user's labels.
+const LABELS: &str = "/api/v1/mail/labels";
+
+/// The unread counters of the folders.
+const COUNTS: &str = "/api/v1/mail/counts";
+
+/// The drafts of the user.
+const DRAFTS: &str = "/api/v1/mail/drafts";
 
 /// A JSON `null` (or a missing field, with `#[serde(default)]`) reads as the type's default: one odd row in a mailbox
 /// must not make the whole page unreadable.
@@ -43,7 +49,7 @@ where
 // ── Records ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /// A conversation as the list returns it (only the fields the app reads; the rest is ignored).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThreadSummary {
     pub id: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -65,6 +71,12 @@ pub struct ThreadSummary {
     pub has_attachments: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub is_starred: bool,
+    /// The user labels the conversation carries.
+    #[serde(default, deserialize_with = "null_default")]
+    pub labels: Vec<Label>,
+    /// The system folders its messages sit in (`inbox`, `sent`, `archive`...).
+    #[serde(default, deserialize_with = "null_default")]
+    pub folders: Vec<String>,
 }
 
 impl ThreadSummary {
@@ -75,7 +87,7 @@ impl ThreadSummary {
 }
 
 /// One page of the conversation list, newest first.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThreadPage {
     #[serde(default, deserialize_with = "null_default")]
     pub threads: Vec<ThreadSummary>,
@@ -88,7 +100,7 @@ pub struct ThreadPage {
 }
 
 /// A correspondent: a display name (often absent) and an address.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Address {
     #[serde(default, deserialize_with = "null_default")]
     pub name: String,
@@ -104,7 +116,7 @@ impl Address {
 }
 
 /// A file attached to a message (its name, type and size; the file itself is not fetched in this pass).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
     #[serde(default, alias = "filename", deserialize_with = "null_default")]
     pub name: String,
@@ -115,7 +127,7 @@ pub struct Attachment {
 }
 
 /// A message of a conversation.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MailMessage {
     pub id: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -150,7 +162,7 @@ impl MailMessage {
 }
 
 /// A conversation with its messages, oldest first (the order the server returns them in).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThreadDetail {
     pub thread: ThreadSummary,
     #[serde(default, deserialize_with = "null_default")]
@@ -158,7 +170,7 @@ pub struct ThreadDetail {
 }
 
 /// One of the user's mail accounts, as `GET /accounts` lists it (only what choosing the sender needs).
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MailAccount {
     pub id: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -202,14 +214,152 @@ pub struct OutgoingMail {
 
 // ── Calls ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/// One page of the conversations of `folder` (`GET /threads?folder=&limit=`): the newest ones, or, with `before` (the
-/// previous page's [`ThreadPage::cursor`]), the ones older than that.
-pub async fn list_threads(api: &ApiClient, folder: &str, before: Option<&str>) -> Result<ThreadPage, ApiError> {
-    let mut req = ApiRequest::get(THREADS).query("folder", folder).query("limit", PAGE_SIZE);
-    if let Some(before) = before {
-        req = req.query("before", before);
+/// What a page of the conversation list asks for: a system folder (`inbox`, `sent`, `archive`, `spam`, `trash`, or
+/// `all`), the starred conversations, one label, or a search over every folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListQuery {
+    /// The server's `folder` value (empty: the inbox).
+    pub folder: String,
+    /// Only the starred conversations.
+    pub starred: bool,
+    /// Only the conversations carrying this label.
+    pub label_id: Option<String>,
+    /// A full-text search (the server's operator language: `from:`, `has:attachment`...).
+    pub search: Option<String>,
+}
+
+impl ListQuery {
+    /// The conversations of a system folder.
+    pub fn folder(name: &str) -> Self {
+        ListQuery { folder: name.to_string(), ..ListQuery::default() }
     }
-    api.send(req).await?.json()
+
+    /// The request of one page of this query (`before` is the previous page's cursor).
+    fn request(&self, before: Option<&str>) -> ApiRequest {
+        let mut req = ApiRequest::get(THREADS);
+        if let Some(search) = self.search.as_deref().filter(|s| !s.trim().is_empty()) {
+            req = req.query("folder", "all").query("search", search.trim());
+        } else if let Some(label) = self.label_id.as_deref().filter(|l| is_safe_id(l)) {
+            req = req.query("label_id", label);
+        } else if self.starred {
+            req = req.query("starred", "true");
+        } else {
+            req = req.query("folder", if self.folder.is_empty() { "inbox" } else { self.folder.as_str() });
+        }
+        req = req.query("limit", PAGE_SIZE);
+        if let Some(before) = before {
+            req = req.query("before", before);
+        }
+        req
+    }
+}
+
+/// One page of the conversations `query` selects (`GET /threads`): the newest ones, or, with `before` (the previous
+/// page's [`ThreadPage::cursor`]), the ones older than that.
+pub async fn list_threads(api: &ApiClient, query: &ListQuery, before: Option<&str>) -> Result<ThreadPage, ApiError> {
+    api.send(query.request(before)).await?.json()
+}
+
+/// A label of the user (a coloured tag a conversation can carry).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Label {
+    pub id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    /// A system label (the folders' own tags) is not offered as a user label.
+    #[serde(default, deserialize_with = "null_default")]
+    pub is_system: bool,
+}
+
+/// `{ "labels": [ <label> ] }` from `GET /labels`.
+#[derive(Deserialize)]
+struct LabelList {
+    #[serde(default, deserialize_with = "null_default")]
+    labels: Vec<Label>,
+}
+
+/// The user's own labels (the system ones left out), by name (`GET /labels`).
+pub async fn list_labels(api: &ApiClient) -> Result<Vec<Label>, ApiError> {
+    let list: LabelList = api.send(ApiRequest::get(LABELS)).await?.json()?;
+    let mut labels: Vec<Label> = list.labels.into_iter().filter(|l| !l.is_system && !l.name.trim().is_empty()).collect();
+    labels.sort_by_key(|l| l.name.to_lowercase());
+    Ok(labels)
+}
+
+/// The unread counters per folder (`{ "unread": { "inbox": 3 }, "total": { ... } }`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Counts {
+    #[serde(default, deserialize_with = "null_default")]
+    pub unread: std::collections::HashMap<String, i64>,
+}
+
+impl Counts {
+    /// The unread count of a folder (0 when the server does not list it).
+    pub fn unread_in(&self, folder: &str) -> i64 {
+        self.unread.get(folder).copied().unwrap_or(0).max(0)
+    }
+}
+
+/// The unread counters (`GET /counts`).
+pub async fn get_counts(api: &ApiClient) -> Result<Counts, ApiError> {
+    api.send(ApiRequest::get(COUNTS)).await?.json()
+}
+
+/// A draft the user saved and did not send.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DraftRecord {
+    pub id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub account_id: String,
+    #[serde(default, rename = "to_addresses", deserialize_with = "null_default")]
+    pub to: Vec<Address>,
+    #[serde(default, rename = "cc_addresses", deserialize_with = "null_default")]
+    pub cc: Vec<Address>,
+    #[serde(default, rename = "bcc_addresses", deserialize_with = "null_default")]
+    pub bcc: Vec<Address>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub subject: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub body_html: String,
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub updated_at: String,
+}
+
+impl DraftRecord {
+    /// The draft as a row of the conversation list: the recipients where the correspondent goes, the text where the
+    /// preview goes, the time it was saved.
+    pub fn as_row(&self) -> ThreadSummary {
+        let who = if self.to.is_empty() {
+            "(sans destinataire)".to_string()
+        } else {
+            self.to.iter().map(Address::display).collect::<Vec<_>>().join(", ")
+        };
+        ThreadSummary {
+            id: self.id.clone(),
+            subject: self.subject.clone(),
+            snippet: crate::text::html_to_text(&self.body_html),
+            last_sender_name: format!("Brouillon : {who}"),
+            last_sender_email: self.to.first().map(|a| a.email.clone()).unwrap_or_default(),
+            last_message_at: self.updated_at.clone(),
+            message_count: 1,
+            ..ThreadSummary::default()
+        }
+    }
+}
+
+/// `{ "drafts": [ <draft> ] }` from `GET /drafts`.
+#[derive(Deserialize)]
+struct DraftList {
+    #[serde(default, deserialize_with = "null_default")]
+    drafts: Vec<DraftRecord>,
+}
+
+/// The user's drafts, the most recently saved first (`GET /drafts`).
+pub async fn list_drafts(api: &ApiClient) -> Result<Vec<DraftRecord>, ApiError> {
+    let list: DraftList = api.send(ApiRequest::get(DRAFTS)).await?.json()?;
+    Ok(list.drafts)
 }
 
 /// A conversation and its messages (`GET /threads/{id}`). The server does not mark it read.
