@@ -29,16 +29,15 @@ repository = "https://github.com/kubuno/mail"
 # The portable app.
 kubuno-mail-mobile-common = { path = "common/kubuno-mail-mobile-common" }
 
-# The shared mobile renderer and shells (core repository, core/mobile). Referenced from the sibling core checkout
-# until core publishes a mobile tag; then they move to `git = "https://github.com/kubuno/core", tag = "…"` like the
-# desktop framework. The shells are libraries here (`default-features = false`): this app provides its own entry
+# The shared mobile renderer and shells (core repository, core/mobile). Pinned to core's published mobile tag (published mode: never linked locally).
+# The shells are libraries here (`default-features = false`): this app provides its own entry
 # points instead of the shells' standalone demo.
-kubuno-mobile-render        = { path = "../../core/mobile/common/kubuno-mobile-render" }
+kubuno-mobile-render        = { git = "https://github.com/kubuno/core", tag = "mobile-v0.1.1-alpha" }
 # The account / network base and the shared sign-in screens (core/mobile/common).
-kubuno-mobile-account       = { path = "../../core/mobile/common/kubuno-mobile-account" }
-kubuno-mobile-signin        = { path = "../../core/mobile/common/kubuno-mobile-signin" }
-kubuno-mobile-shell-android = { path = "../../core/mobile/android/kubuno-mobile-shell-android", default-features = false }
-kubuno-mobile-shell-ios     = { path = "../../core/mobile/ios/kubuno-mobile-shell-ios", default-features = false }
+kubuno-mobile-account       = { git = "https://github.com/kubuno/core", tag = "mobile-v0.1.1-alpha" }
+kubuno-mobile-signin        = { git = "https://github.com/kubuno/core", tag = "mobile-v0.1.1-alpha" }
+kubuno-mobile-shell-android = { git = "https://github.com/kubuno/core", tag = "mobile-v0.1.1-alpha", default-features = false }
+kubuno-mobile-shell-ios     = { git = "https://github.com/kubuno/core", tag = "mobile-v0.1.1-alpha", default-features = false }
 
 # Same versions/features as the core mobile workspace (core/mobile/Cargo.toml), so the types match.
 android-activity = { version = "0.6", features = ["native-activity"] }

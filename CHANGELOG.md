@@ -46,6 +46,7 @@ number at release time, and CI publishes that section as the GitHub Release note
   SQLite installation starts from one schema that matches the PostgreSQL one table for table and key for key.
 
 ### Changed
+- Mobile client now depends on core's mobile crates through the published `mobile-v0.1.1-alpha` tag, so the repository builds on its own.
 
 - **Mobile app: unread, starred and attachments read like the web app.** The inbox rows use the renderer's new
   binding primitives instead of workarounds: an unread conversation is in real bold (sender and subject) with a blue

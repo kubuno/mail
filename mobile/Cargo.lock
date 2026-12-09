@@ -1037,6 +1037,7 @@ dependencies = [
 [[package]]
 name = "kubuno-desktop-api-client"
 version = "0.1.7-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "async-trait",
  "getrandom 0.2.17",
@@ -1054,6 +1055,7 @@ dependencies = [
 [[package]]
 name = "kubuno-desktop-views-model"
 version = "0.1.7-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1062,6 +1064,7 @@ dependencies = [
 [[package]]
 name = "kubuno-desktop-views-syntax"
 version = "0.1.7-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "kubuno-desktop-views-model",
  "rowan",
@@ -1101,7 +1104,8 @@ dependencies = [
 
 [[package]]
 name = "kubuno-mobile-account"
-version = "0.1.0"
+version = "0.1.1-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "async-trait",
  "kubuno-desktop-api-client",
@@ -1115,7 +1119,8 @@ dependencies = [
 
 [[package]]
 name = "kubuno-mobile-render"
-version = "0.1.0"
+version = "0.1.1-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "jpeg-decoder",
  "kubuno-desktop-views-syntax",
@@ -1129,7 +1134,8 @@ dependencies = [
 
 [[package]]
 name = "kubuno-mobile-shell-android"
-version = "0.1.0"
+version = "0.1.1-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -1143,7 +1149,8 @@ dependencies = [
 
 [[package]]
 name = "kubuno-mobile-shell-ios"
-version = "0.1.0"
+version = "0.1.1-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "kubuno-mobile-account",
  "kubuno-mobile-render",
@@ -1156,7 +1163,8 @@ dependencies = [
 
 [[package]]
 name = "kubuno-mobile-signin"
-version = "0.1.0"
+version = "0.1.1-alpha"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "kubuno-mobile-account",
  "kubuno-mobile-render",
@@ -1166,6 +1174,7 @@ dependencies = [
 [[package]]
 name = "kubuno-render-core"
 version = "0.1.0"
+source = "git+https://github.com/kubuno/core?tag=mobile-v0.1.1-alpha#560430e474a935403fc30ed602040fe1b50d55c1"
 dependencies = [
  "rayon",
 ]
