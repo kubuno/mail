@@ -1,4 +1,4 @@
-//! Writing a message: what the compose screen's three fields (To, Subject, Message) turn into before a send. Pure text
+//! Writing a message: what the compose screen's fields (To, Cc, Bcc, Subject, Message) turn into before a send. Pure text
 //! work, no UI and no network, so it is unit-tested off-device: the recipient line is split into addresses and
 //! checked, the subject and the body are checked, and the result is the [`OutgoingMail`] the send call posts.
 
@@ -15,13 +15,26 @@ pub const MAX_TO_CHARS: usize = 2000;
 pub const MAX_SUBJECT_CHARS: usize = 300;
 pub const MAX_BODY_CHARS: usize = 20_000;
 
-/// What the user typed in the three fields, as typed.
+/// What the user typed in the fields, as typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Draft {
     pub to: String,
+    pub cc: String,
+    pub bcc: String,
     pub subject: String,
     pub body: String,
 }
+
+/// What surrounds the typed text: the message answered, the quoted message, and whether it is a forward (a forward may
+/// have no text of its own).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    pub reply_to_id: Option<String>,
+    pub quote_html: String,
+    pub forward: bool,
+    pub draft_id: Option<String>,
+}
+
 
 /// Why a draft cannot be sent yet. Each one has a line the screen shows ([`DraftError::message`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,20 +124,44 @@ pub fn parse_recipients(line: &str) -> Result<Vec<Address>, DraftError> {
 /// Check a draft and turn it into the message to send from account `account_id`: the recipients parsed, the subject on
 /// one line, the body trimmed. The subject and the body must not be empty (the server refuses an empty subject, and
 /// the app does not send a blank message by a stray tap).
-pub fn build(draft: &Draft, account_id: &str) -> Result<OutgoingMail, DraftError> {
+pub fn build(draft: &Draft, account_id: &str, ctx: &Context) -> Result<OutgoingMail, DraftError> {
     let to = parse_recipients(&draft.to)?;
+    let cc = parse_optional(&draft.cc)?;
+    let bcc = parse_optional(&draft.bcc)?;
+    if to.len() + cc.len() + bcc.len() > MAX_RECIPIENTS {
+        return Err(DraftError::TooManyRecipients);
+    }
     let subject = text::one_line(&draft.subject);
     if subject.is_empty() {
         return Err(DraftError::NoSubject);
     }
     let body = draft.body.trim().to_string();
-    if body.is_empty() {
+    // A forward may carry nothing but the forwarded message.
+    if body.is_empty() && !(ctx.forward && !ctx.quote_html.is_empty()) {
         return Err(DraftError::NoBody);
     }
     if body.chars().count() > MAX_BODY_CHARS {
         return Err(DraftError::BodyTooLong);
     }
-    Ok(OutgoingMail { account_id: account_id.to_string(), to, subject: text::truncate_chars(&subject, MAX_SUBJECT_CHARS), body })
+    Ok(OutgoingMail {
+        account_id: account_id.to_string(),
+        to,
+        cc,
+        bcc,
+        subject: text::truncate_chars(&subject, MAX_SUBJECT_CHARS),
+        body,
+        quote_html: ctx.quote_html.clone(),
+        reply_to_id: ctx.reply_to_id.clone(),
+        draft_id: ctx.draft_id.clone(),
+    })
+}
+
+/// The recipients of an optional line (Cc, Bcc): none when it is blank.
+pub fn parse_optional(line: &str) -> Result<Vec<Address>, DraftError> {
+    match parse_recipients(line) {
+        Err(DraftError::NoRecipient) => Ok(Vec::new()),
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -178,8 +215,8 @@ mod tests {
 
     #[test]
     fn a_draft_becomes_the_message_to_send() {
-        let draft = Draft { to: "zoe@kubuno.test".into(), subject: "  Rapport\n du  jour ".into(), body: "\n Bonjour,\n\nÀ demain.  \n".into() };
-        let mail = build(&draft, "acc-1").unwrap();
+        let draft = Draft { to: "zoe@kubuno.test".into(), subject: "  Rapport\n du  jour ".into(), body: "\n Bonjour,\n\nÀ demain.  \n".into(), ..Draft::default() };
+        let mail = build(&draft, "acc-1", &Context::default()).unwrap();
         assert_eq!(mail.account_id, "acc-1");
         assert_eq!(emails(&mail.to), ["zoe@kubuno.test"]);
         assert_eq!(mail.subject, "Rapport du jour", "the subject is one line");
@@ -188,15 +225,34 @@ mod tests {
 
     #[test]
     fn an_incomplete_draft_says_what_is_missing_in_the_order_the_fields_are() {
-        let ok = Draft { to: "zoe@kubuno.test".into(), subject: "Sujet".into(), body: "Texte".into() };
-        assert_eq!(build(&Draft { to: String::new(), ..ok.clone() }, "a"), Err(DraftError::NoRecipient));
-        assert_eq!(build(&Draft { subject: " \n ".into(), ..ok.clone() }, "a"), Err(DraftError::NoSubject));
-        assert_eq!(build(&Draft { body: "  ".into(), ..ok.clone() }, "a"), Err(DraftError::NoBody));
-        assert_eq!(build(&Draft { body: "x".repeat(MAX_BODY_CHARS + 1), ..ok.clone() }, "a"), Err(DraftError::BodyTooLong));
-        assert!(build(&Draft { body: "x".repeat(MAX_BODY_CHARS), ..ok.clone() }, "a").is_ok());
+        let ok = Draft { to: "zoe@kubuno.test".into(), subject: "Sujet".into(), body: "Texte".into(), ..Draft::default() };
+        let c = Context::default();
+        assert_eq!(build(&Draft { to: String::new(), ..ok.clone() }, "a", &c), Err(DraftError::NoRecipient));
+        assert_eq!(build(&Draft { subject: " \n ".into(), ..ok.clone() }, "a", &c), Err(DraftError::NoSubject));
+        assert_eq!(build(&Draft { body: "  ".into(), ..ok.clone() }, "a", &c), Err(DraftError::NoBody));
+        assert_eq!(build(&Draft { body: "x".repeat(MAX_BODY_CHARS + 1), ..ok.clone() }, "a", &c), Err(DraftError::BodyTooLong));
+        assert!(build(&Draft { body: "x".repeat(MAX_BODY_CHARS), ..ok.clone() }, "a", &c).is_ok());
         // Several things wrong: the recipient line comes first, like the screen.
-        assert_eq!(build(&Draft::default(), "a"), Err(DraftError::NoRecipient));
-        assert_eq!(build(&Draft { to: "bob@gmail".into(), ..ok }, "a"), Err(DraftError::BadAddress("bob@gmail".into())));
+        assert_eq!(build(&Draft::default(), "a", &c), Err(DraftError::NoRecipient));
+        assert_eq!(build(&Draft { to: "bob@gmail".into(), ..ok }, "a", &c), Err(DraftError::BadAddress("bob@gmail".into())));
+    }
+
+    #[test]
+    fn cc_bcc_the_quote_and_the_answered_message_ride_along() {
+        let draft = Draft { to: "zoe@kubuno.test".into(), cc: "lea@x.org; Bob <bob@y.org>".into(), bcc: "  ".into(), subject: "Re: Plan".into(), body: "Ok".into() };
+        let ctx = Context { reply_to_id: Some("m9".into()), quote_html: "<blockquote>x</blockquote>".into(), forward: false, draft_id: Some("d1".into()) };
+        let mail = build(&draft, "acc", &ctx).unwrap();
+        assert_eq!(emails(&mail.cc), ["lea@x.org", "bob@y.org"]);
+        assert!(mail.bcc.is_empty(), "a blank Bcc is no Bcc");
+        assert_eq!((mail.quote_html.as_str(), mail.reply_to_id.as_deref(), mail.draft_id.as_deref()), ("<blockquote>x</blockquote>", Some("m9"), Some("d1")));
+        assert_eq!(build(&Draft { cc: "bob@gmail".into(), ..draft.clone() }, "a", &ctx), Err(DraftError::BadAddress("bob@gmail".into())));
+        let many = (0..MAX_RECIPIENTS).map(|i| format!("u{i}@x.org")).collect::<Vec<_>>().join(", ");
+        assert_eq!(build(&Draft { to: many, ..draft.clone() }, "a", &ctx), Err(DraftError::TooManyRecipients), "To, Cc and Bcc count together");
+        // A forward may have nothing to add; a reply may not.
+        let bare = Draft { body: String::new(), ..draft };
+        assert_eq!(build(&bare, "a", &ctx), Err(DraftError::NoBody));
+        assert!(build(&bare, "a", &Context { forward: true, ..ctx.clone() }).is_ok());
+        assert_eq!(build(&bare, "a", &Context { forward: true, quote_html: String::new(), ..ctx }), Err(DraftError::NoBody));
     }
 
     #[test]

@@ -203,13 +203,22 @@ pub fn pick_sender(accounts: &[MailAccount]) -> Option<&MailAccount> {
 }
 
 /// A new message, ready to send: the account it leaves from, its recipients, a subject and a plain-text body (turned
-/// into the HTML the server expects when the request is built).
+/// into the HTML the server expects when the request is built), then what a reply or a forward adds: the quoted message
+/// (already HTML) and the message answered.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OutgoingMail {
     pub account_id: String,
     pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
     pub subject: String,
     pub body: String,
+    /// The quoted message of a reply or a forward, as the HTML that follows the body.
+    pub quote_html: String,
+    /// The message this one answers (the server threads the reply under it).
+    pub reply_to_id: Option<String>,
+    /// The draft this message was written from: the server removes it once the message is sent.
+    pub draft_id: Option<String>,
 }
 
 // ── Calls ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -415,17 +424,42 @@ pub fn plain_to_html(text: &str) -> String {
 
 /// The JSON body of a send (`SendMailDto` of the module): the account, the recipients, the subject and the HTML body.
 fn send_body(mail: &OutgoingMail) -> Value {
-    let to: Vec<Value> = mail
-        .to
-        .iter()
-        .map(|a| json!({ "name": if a.name.trim().is_empty() { Value::Null } else { Value::String(a.name.clone()) }, "email": a.email }))
-        .collect();
-    json!({
+    let mut body = json!({
         "account_id": mail.account_id,
-        "to_addresses": to,
+        "to_addresses": addresses_json(&mail.to),
         "subject": mail.subject,
-        "body_html": plain_to_html(&mail.body),
-    })
+        "body_html": full_html(mail),
+    });
+    // What is empty is not sent: the module reads a missing list as none.
+    if let Some(map) = body.as_object_mut() {
+        if !mail.cc.is_empty() {
+            map.insert("cc_addresses".to_string(), addresses_json(&mail.cc));
+        }
+        if !mail.bcc.is_empty() {
+            map.insert("bcc_addresses".to_string(), addresses_json(&mail.bcc));
+        }
+        if let Some(id) = mail.reply_to_id.as_deref().filter(|id| is_safe_id(id)) {
+            map.insert("reply_to_id".to_string(), json!(id));
+        }
+        if let Some(id) = mail.draft_id.as_deref().filter(|id| is_safe_id(id)) {
+            map.insert("draft_id".to_string(), json!(id));
+        }
+    }
+    body
+}
+
+/// A recipient list as the module's JSON (`{ name, email }`, no name being a null name).
+pub fn addresses_json(list: &[Address]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|a| json!({ "name": if a.name.trim().is_empty() { Value::Null } else { Value::String(a.name.clone()) }, "email": a.email }))
+            .collect(),
+    )
+}
+
+/// The HTML of a message: the typed text, then the quoted message of a reply or a forward.
+pub fn full_html(mail: &OutgoingMail) -> String {
+    format!("{}{}", plain_to_html(&mail.body), mail.quote_html)
 }
 
 /// The request that sends `mail` (`POST /send`). `key` is the `Idempotency-Key`: the module remembers the answer of
@@ -663,6 +697,7 @@ mod tests {
             to: vec![Address { name: String::new(), email: "zoe@kubuno.test".into() }, Address { name: "Léa".into(), email: "lea@x.org".into() }],
             subject: "Test".into(),
             body: "Bonjour\n\nA bientôt".into(),
+            ..OutgoingMail::default()
         }
     }
 

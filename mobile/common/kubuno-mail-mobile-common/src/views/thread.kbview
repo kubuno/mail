@@ -13,7 +13,8 @@
   at the end of the body, their download is not wired).
   The action bar: archive (archive_thread), delete (trash_thread, after a confirmation), mark unread (unread_thread) and the
   sheet of the other actions (thread_menu: star, move, labels, spam); the star beside the subject toggles
-  (toggle_star; thread_flagged / thread_unflagged pick the filled or the empty one). Reply is not wired yet.
+  (toggle_star; thread_flagged / thread_unflagged pick the filled or the empty one). Reply (also the arrow of the bar), reply to all
+  and forward (reply_thread, replyall_thread, forward_thread) are the buttons under the messages.
   Shared vocabulary, light theme, logical px. Screen root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
@@ -23,13 +24,23 @@
     <Stack Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 8, 0" BackColor="#FFFFFF">
       <IconButton x:Name="back" OnClick="close_thread" Icon="ArrowLeft" Diameter="40" IconSize="22" IconColor="#5F6368"/>
       <Panel Stack.Fill="true"/>
-      <IconButton Icon="Reply" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="reply_top" OnClick="reply_thread" Icon="Reply" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="archive" OnClick="archive_thread" Icon="Archive" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="trash" OnClick="trash_thread" Icon="Trash2" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="unread" OnClick="unread_thread" Icon="MailOpen" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="more" OnClick="thread_menu" Icon="Ellipsis" Diameter="40" IconSize="20" IconColor="#5F6368"/>
     </Stack>
     <Separator/>
+  </Stack>
+
+  <!-- Reply, reply to all and forward, on the conversation's last message -->
+  <Stack Dock="Bottom">
+    <Separator/>
+    <Stack Direction="LeftToRight" CrossAlign="Center" Justify="Center" Gap="8" Padding="12, 8, 12, 8" BackColor="#FFFFFF">
+      <Button x:Name="reply_button" Text="Répondre" Variant="Secondary" Size="Sm" OnClick="reply_thread"/>
+      <Button x:Name="replyall_button" Text="Répondre à tous" Variant="Secondary" Size="Sm" OnClick="replyall_thread"/>
+      <Button x:Name="forward_button" Text="Transférer" Variant="Secondary" Size="Sm" OnClick="forward_thread"/>
+    </Stack>
   </Stack>
 
   <ScrollArea Dock="Fill">

@@ -17,6 +17,7 @@ number at release time, and CI publishes that section as the GitHub Release note
 - Mobile app: the unit tests of the compose and send screens no longer fail at random when run in parallel (they now take the shared UI lock).
 
 ### Added
+- Mobile: reply, reply to all and forward from the reader, with the quoted message, Cc/Bcc fields, a switch between mail accounts, and the answered message sent as the reply target.
 - **Mobile app: read your mail from your Kubuno server.** The Rust mobile app's inbox is now
   driven by the live Mail module instead of placeholder rows. It opens the shared sign-in when no session is stored
   (or restores the last one) and lists the inbox's conversations, newest first: sender (with the message count of a

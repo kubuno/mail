@@ -1,18 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Mail · Compose - converted from ComposeScreen.kt. Top bar (close + send), then the sender line and the three fields
-  (To, Subject, Message). A new plain-text message: reply, forward, attachments, rich text and drafts are not wired.
+  Mail · Compose - converted from ComposeScreen.kt. Top bar (close + send), then the sender line and the fields (To, Cc and
+  Bcc behind the Cc/Cci toggle, Subject, Message). A new message, a reply, a reply to all or a forward (the title says which;
+  the quoted message shows under the fields and is added to the body when sent), plain text: attachments and drafts
+  are not wired yet. A tap on the "From" line switches to the next mail account when the user has several.
 
   The fields are edited by the engine (a tap focuses one, Enter moves to the next, the keyboard types into it); the app
   (lib.rs) reads what was typed by their x:Name when the send button is tapped. The data it publishes:
-    compose_has_from + compose_from   the account the message leaves from ("De : zoe@kubuno.local")
+    compose_title                     "Nouveau message", "Répondre", "Répondre à tous" or "Transférer"
+    compose_has_cc + compose_cc_label the Cc / Bcc fields shown, and the toggle's text
+    compose_has_quote + compose_quote the quoted message (drop_quote removes it)
+    compose_has_from + compose_from   the account the message leaves from ("De : zoe@kubuno.local"; cycle_sender switches it)
     compose_has_status + compose_status + compose_status_color   the line under the fields: what is missing, "Envoi en
                                       cours...", or why the send failed (red; a tap on Send tries again)
     compose_send_bg                   the send button's colour (paler while a message is on its way)
     compose_has_preview + compose_body_preview   the message as typed so far, wrapped: the engine's TextField shows one
                                       ellipsized line (it has no multi-line editing yet), so this is how a long message
                                       can be read back while it is typed (OnTextChanged keeps it current)
-  Handlers: close_compose, send_mail, compose_changed.
+  Handlers: close_compose, send_mail, compose_changed, toggle_cc, drop_quote, cycle_sender.
   Shared vocabulary, light theme, logical px. Root is a Panel.
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
@@ -21,7 +26,7 @@
   <Stack Dock="Top">
     <Stack Direction="LeftToRight" CrossAlign="Center" Gap="4" Height="56" Padding="6, 0, 8, 0" BackColor="#FFFFFF">
       <IconButton x:Name="close_compose" OnClick="close_compose" Icon="X" Diameter="40" IconSize="22" IconColor="#5F6368"/>
-      <Label Stack.Fill="true" Text="Nouveau message" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Padding="4, 0, 0, 0"/>
+      <Label Stack.Fill="true" Text="{Bind compose_title}" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Padding="4, 0, 0, 0"/>
       <Stack x:Name="send_button" OnClick="send_mail" CrossAlign="Center" Justify="Center" BackColor="{Bind compose_send_bg}"
              CornerRadius="9999" Width="40" Height="40">
         <Icon Name="Send" Size="20" ForeColor="#FFFFFF"/>
@@ -32,15 +37,31 @@
 
   <ScrollArea Dock="Fill">
     <Stack Gap="12" Padding="16, 16, 16, 24">
-      <Label Visible="{Bind compose_has_from}" Text="{Bind compose_from}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8">
+        <Label x:Name="compose_from_row" OnClick="cycle_sender" Visible="{Bind compose_has_from}" Stack.Fill="true" Text="{Bind compose_from}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+        <Label x:Name="toggle_cc_button" OnClick="toggle_cc" Text="{Bind compose_cc_label}" Role="Meta" FontWeight="SemiBold" ForeColor="#1A73E8"/>
+      </Stack>
 
       <TextField x:Name="compose_to" Label="À" Placeholder="nom@exemple.com, autre@exemple.com" MaxLength="2000" OnTextChanged="compose_changed"/>
+      <Stack Visible="{Bind compose_has_cc}" Gap="12">
+        <TextField x:Name="compose_cc" Label="Cc" MaxLength="2000" OnTextChanged="compose_changed"/>
+        <TextField x:Name="compose_bcc" Label="Cci" MaxLength="2000" OnTextChanged="compose_changed"/>
+      </Stack>
       <TextField x:Name="compose_subject" Label="Objet" MaxLength="300" OnTextChanged="compose_changed"/>
       <TextField x:Name="compose_body" Label="Message" Placeholder="Rédigez votre message…" MaxLength="20000" OnTextChanged="compose_changed"/>
 
       <!-- What is missing, the send in progress, or why it failed -->
       <Label Visible="{Bind compose_has_status}" Text="{Bind compose_status}" Role="Body" FontWeight="SemiBold"
              ForeColor="{Bind compose_status_color}" Overflow="Wrap"/>
+
+      <!-- The message answered or forwarded, quoted under the fields (it is added to the message when sent; the cross drops it) -->
+      <Stack Visible="{Bind compose_has_quote}" BackColor="#F8F9FA" CornerRadius="8" Padding="12, 10, 12, 10" Gap="6">
+        <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8">
+          <Label Stack.Fill="true" Text="Message cité" Role="Meta" FontWeight="SemiBold" ForeColor="#5F6368"/>
+          <IconButton x:Name="drop_quote_button" OnClick="drop_quote" Icon="X" Diameter="32" IconSize="18" IconColor="#5F6368"/>
+        </Stack>
+        <Label Text="{Bind compose_quote}" Role="Meta" ForeColor="#5F6368" Overflow="Wrap"/>
+      </Stack>
 
       <!-- The message as typed so far (the padding is on the box: a wrapped label measures its lines at the box's full
            width, so horizontal padding on the label itself would cut its last line short) -->

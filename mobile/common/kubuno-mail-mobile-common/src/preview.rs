@@ -166,6 +166,9 @@ pub fn preview_scene(index: usize) -> Option<usize> {
         }
         "compose" => {
             s.screen = Screen::Compose;
+            s.compose.kind = crate::reply::Kind::Reply;
+            s.compose.quote_text = "Le 9 déc., 08:52, Alice Nguyen <alice.nguyen@kubuno.com> a écrit :
+> Bonjour, pouvez-vous relire le rapport avant jeudi ?".to_string();
             input_set_value(FIELD_TO, "alice.nguyen@kubuno.com");
             input_set_value(FIELD_SUBJECT, "Re: Rapport trimestriel");
             input_set_value(FIELD_BODY, "Bonjour Alice, voici mes remarques sur le rapport : c'est très clair, j'ai juste quelques suggestions.");

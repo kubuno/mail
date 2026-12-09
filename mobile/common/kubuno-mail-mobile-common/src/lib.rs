@@ -21,6 +21,7 @@ mod compose;
 mod folders;
 mod net;
 mod preview;
+mod reply;
 mod selection;
 mod text;
 #[cfg(test)]
@@ -35,6 +36,7 @@ use kubuno_mobile_account::{platform_store, spawn, ApiClient, ApiError, ErrorCla
 use kubuno_mobile_render::{input_blur, input_focus, input_set_value, input_value, post_ui, set_data, App, Scope, TapEvent};
 
 use compose::Draft;
+use reply::Kind;
 use folders::Folder;
 use net::{Address, Counts, DraftRecord, Label, MailAccount, MailMessage, ThreadDetail, ThreadPage, ThreadSummary};
 
@@ -101,8 +103,24 @@ const MAX_RECIPIENTS_SHOWN: usize = 4;
 
 /// The `x:Name`s of the compose screen's three fields (`compose.kbview`); the app reads what was typed by them.
 const FIELD_TO: &str = "compose_to";
+const FIELD_CC: &str = "compose_cc";
+const FIELD_BCC: &str = "compose_bcc";
 const FIELD_SUBJECT: &str = "compose_subject";
 const FIELD_BODY: &str = "compose_body";
+
+/// How much of the quoted message the compose screen shows.
+const QUOTE_PREVIEW_CHARS: usize = 500;
+
+/// The "From" line of the compose screen: the account the message leaves from, and that it can be changed when the user
+/// has several.
+fn sender_line(s: &State, sender: &Sender) -> String {
+    let others = s.accounts.iter().filter(|a| a.is_active).count();
+    if others > 1 {
+        format!("De : {} (changer)", sender.email)
+    } else {
+        format!("De : {}", sender.email)
+    }
+}
 
 /// How much of the message typed so far the compose screen reads back under the fields (the end of it: that is where
 /// the typing is).
@@ -186,11 +204,25 @@ struct Attempt {
     key: String,
     draft: Draft,
     sender_id: String,
+    /// What surrounds the text (the message answered, the quote): a changed quote is another message.
+    context: compose::Context,
 }
 
 /// The compose screen's state (what is typed lives in the engine's fields, read by name when sending).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Compose {
+    /// How the screen was opened (new message, reply, reply to all, forward, draft) and the screen it goes back to.
+    kind: Kind,
+    back: Screen,
+    /// The quoted message of a reply / forward: shown under the fields, appended to the body on send. Empty: none.
+    quote_text: String,
+    quote_html: String,
+    /// The message answered.
+    reply_to_id: Option<String>,
+    /// Cc and Bcc are shown.
+    show_cc: bool,
+    /// The draft this message was written from (saved on the server), if any.
+    draft_id: Option<String>,
     /// The line under the fields (what is missing, the send in progress, why it failed), and whether it is an error.
     notice: String,
     notice_is_error: bool,
@@ -204,7 +236,20 @@ struct Compose {
 
 impl Compose {
     const fn new() -> Self {
-        Compose { notice: String::new(), notice_is_error: false, sending: false, attempt: None, body_preview: String::new() }
+        Compose {
+            kind: Kind::New,
+            back: Screen::Inbox,
+            quote_text: String::new(),
+            quote_html: String::new(),
+            reply_to_id: None,
+            show_cc: false,
+            draft_id: None,
+            notice: String::new(),
+            notice_is_error: false,
+            sending: false,
+            attempt: None,
+            body_preview: String::new(),
+        }
     }
 }
 
@@ -253,6 +298,10 @@ struct State {
     /// The account a new message leaves from, once the server has said which (`GET /accounts`); `sender_checked` is
     /// true once it answered (so a missing sender then means the user has no active account).
     sender: Option<Sender>,
+    /// The user's mail accounts (the sender is one of them; the compose screen can switch) and the raw messages of the
+    /// conversation being read (a reply or a forward quotes the last one).
+    accounts: Vec<MailAccount>,
+    thread_msgs: Vec<MailMessage>,
     sender_checked: bool,
     sender_loading: bool,
     /// Bumped when the account changes, so a late answer for another account's list is ignored.
@@ -291,6 +340,8 @@ impl State {
             reader: Reader::Loading,
             reader_gen: 0,
             sender: None,
+            accounts: Vec::new(),
+            thread_msgs: Vec::new(),
             sender_checked: false,
             sender_loading: false,
             sender_gen: 0,
@@ -594,8 +645,13 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
         .scope_nav(s)
         .with_sheets(s)
         // Compose.
+        .set("compose_title", s.compose.kind.title())
+        .set("compose_has_cc", flag(s.compose.show_cc))
+        .set("compose_cc_label", if s.compose.show_cc { "Masquer Cc/Cci" } else { "Cc/Cci" })
+        .set("compose_has_quote", flag(!s.compose.quote_text.is_empty()))
+        .set("compose_quote", text::truncate_chars(&s.compose.quote_text, QUOTE_PREVIEW_CHARS))
         .set("compose_has_from", flag(s.sender.is_some()))
-        .set("compose_from", s.sender.as_ref().map(|x| format!("De : {}", x.email)).unwrap_or_default())
+        .set("compose_from", s.sender.as_ref().map(|x| sender_line(s, x)).unwrap_or_default())
         .set("compose_has_status", flag(!s.compose.notice.is_empty()))
         .set("compose_status", s.compose.notice.clone())
         .set("compose_status_color", if s.compose.notice_is_error { NOTICE_ERROR } else { NOTICE_INFO })
@@ -688,6 +744,12 @@ fn on_event(ev: &TapEvent) {
         "open_menu" => open_menu(),
         "close_menu" => close_menu(),
         "open_compose" => open_compose(),
+        "reply_thread" => start_reply(Kind::Reply),
+        "replyall_thread" => start_reply(Kind::ReplyAll),
+        "forward_thread" => start_reply(Kind::Forward),
+        "toggle_cc" => toggle_cc(),
+        "drop_quote" => drop_quote(),
+        "cycle_sender" => cycle_sender(),
         "close_compose" => close_compose(),
         "compose_changed" => compose_changed(ev),
         "send_mail" => send_mail(),
@@ -927,6 +989,7 @@ fn fetch_thread(id: String) {
     let gen = STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.reader = Reader::Loading;
+        s.thread_msgs.clear();
         s.reader_gen = s.reader_gen.wrapping_add(1);
         s.reader_gen
     });
@@ -956,6 +1019,7 @@ fn finish_thread(gen: u64, result: Result<ThreadDetail, ApiError>) {
                 }
             }
             s.reader = reader_from(&detail.messages);
+            s.thread_msgs = detail.messages.clone();
             if api.is_some() {
                 let id = s.open.as_ref().map_or_else(|| detail.thread.id.clone(), |t| t.id.clone());
                 if let Some(unread) = clear_unread(&mut s, &id, detail.thread.unread_count) {
@@ -1039,6 +1103,7 @@ fn close_thread() {
         let mut s = s.borrow_mut();
         s.reader_gen = s.reader_gen.wrapping_add(1);
         s.open = None;
+        s.thread_msgs.clear();
         s.reader = Reader::Loading;
         s.screen = Screen::Inbox;
     });
@@ -1047,18 +1112,28 @@ fn close_thread() {
 
 // ── Writing and sending a message ─────────────────────────────────────────────────────────────────────────────────────
 
-/// What the user has typed in the three compose fields (the engine keeps each field's text by its `x:Name`).
+/// What the user has typed in the compose fields (the engine keeps each field's text by its `x:Name`).
 fn typed_draft() -> Draft {
     Draft {
         to: input_value(FIELD_TO).unwrap_or_default(),
+        cc: input_value(FIELD_CC).unwrap_or_default(),
+        bcc: input_value(FIELD_BCC).unwrap_or_default(),
         subject: input_value(FIELD_SUBJECT).unwrap_or_default(),
         body: input_value(FIELD_BODY).unwrap_or_default(),
     }
 }
 
-/// Empty the three fields and drop the keyboard.
+/// What surrounds the typed text of the message being written.
+fn compose_context() -> compose::Context {
+    STATE.with(|s| {
+        let c = &s.borrow().compose;
+        compose::Context { reply_to_id: c.reply_to_id.clone(), quote_html: c.quote_html.clone(), forward: c.kind == Kind::Forward, draft_id: c.draft_id.clone() }
+    })
+}
+
+/// Empty the compose fields and drop the keyboard.
 fn reset_compose_fields() {
-    for field in [FIELD_TO, FIELD_SUBJECT, FIELD_BODY] {
+    for field in [FIELD_TO, FIELD_CC, FIELD_BCC, FIELD_SUBJECT, FIELD_BODY] {
         input_set_value(field, "");
     }
     input_blur();
@@ -1082,6 +1157,7 @@ fn open_compose() {
         let mut s = s.borrow_mut();
         s.flash.clear();
         s.compose.body_preview = text::tail_chars(&draft.body, PREVIEW_MAX_CHARS);
+        s.compose.back = if s.screen == Screen::Thread { Screen::Thread } else { Screen::Inbox };
         s.screen = Screen::Compose;
     });
     if draft.to.is_empty() {
@@ -1102,7 +1178,7 @@ fn close_compose() {
         if !s.compose.sending {
             s.compose.notice.clear();
         }
-        s.screen = Screen::Inbox;
+        s.screen = if s.compose.back == Screen::Thread && s.open.is_some() { Screen::Thread } else { Screen::Inbox };
     });
     input_blur();
     publish();
@@ -1120,6 +1196,90 @@ fn compose_changed(ev: &TapEvent) {
         if ev.name.as_deref() == Some(FIELD_BODY) {
             s.compose.body_preview = text::tail_chars(ev.text.as_deref().unwrap_or_default(), PREVIEW_MAX_CHARS);
         }
+    });
+    publish();
+}
+
+/// The user's own addresses (what a reply to all leaves out).
+fn my_addresses(s: &State) -> Vec<String> {
+    let mut me: Vec<String> = s.accounts.iter().map(|a| a.email_address.clone()).filter(|e| !e.is_empty()).collect();
+    if !s.account_email.is_empty() {
+        me.push(s.account_email.clone());
+    }
+    me
+}
+
+/// The reader's reply, reply to all and forward buttons: the compose screen opens on the conversation's last message.
+fn start_reply(kind: Kind) {
+    let Some((msg, me)) = STATE.with(|s| {
+        let s = s.borrow();
+        s.thread_msgs.last().cloned().map(|m| (m, my_addresses(&s)))
+    }) else {
+        return;
+    };
+    let clock = Clock::current();
+    let date = time::fmt_message_date(msg.date(), clock.now, clock.offset);
+    begin_compose(&reply::prefill(&msg, kind, &me, &date), kind);
+}
+
+/// Open the compose screen filled with `prefill`: the fields are replaced (what was typed before is not kept: the
+/// message was already saved as a draft when it mattered), the keyboard goes to the first field left to fill.
+fn begin_compose(prefill: &reply::Prefill, kind: Kind) {
+    input_set_value(FIELD_TO, &prefill.to);
+    input_set_value(FIELD_CC, &prefill.cc);
+    input_set_value(FIELD_BCC, "");
+    input_set_value(FIELD_SUBJECT, &prefill.subject);
+    input_set_value(FIELD_BODY, "");
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let back = if s.screen == Screen::Thread { Screen::Thread } else { Screen::Inbox };
+        s.compose = Compose {
+            kind,
+            back,
+            quote_text: prefill.quote_text.clone(),
+            quote_html: prefill.quote_html.clone(),
+            reply_to_id: prefill.reply_to_id.clone(),
+            show_cc: !prefill.cc.trim().is_empty(),
+            ..Compose::new()
+        };
+        s.flash.clear();
+        s.screen = Screen::Compose;
+    });
+    input_focus(if prefill.to.trim().is_empty() { FIELD_TO } else { FIELD_BODY });
+    load_sender();
+    publish();
+}
+
+/// The "Cc/Cci" button: shows or hides the two fields.
+fn toggle_cc() {
+    STATE.with(|s| {
+        let c = &mut s.borrow_mut().compose;
+        c.show_cc = !c.show_cc;
+    });
+    publish();
+}
+
+/// The cross of the quoted message: the reply is sent without it.
+fn drop_quote() {
+    STATE.with(|s| {
+        let c = &mut s.borrow_mut().compose;
+        c.quote_text.clear();
+        c.quote_html.clear();
+    });
+    publish();
+}
+
+/// A tap on the "From" line: the next active mail account becomes the sender (when the user has several).
+fn cycle_sender() {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let active: Vec<&MailAccount> = s.accounts.iter().filter(|a| a.is_active).collect();
+        if active.len() < 2 {
+            return;
+        }
+        let at = s.sender.as_ref().and_then(|cur| active.iter().position(|a| a.id == cur.id)).map_or(0, |i| (i + 1) % active.len());
+        let next = Sender { id: active[at].id.clone(), email: active[at].email_address.clone() };
+        s.sender = Some(next);
     });
     publish();
 }
@@ -1152,7 +1312,10 @@ fn finish_sender(gen: u64, result: Result<Vec<MailAccount>, ApiError>) {
             let mut s = s.borrow_mut();
             s.sender_loading = false;
             s.sender_checked = true;
-            s.sender = net::pick_sender(&accounts).map(|a| Sender { id: a.id.clone(), email: a.email_address.clone() });
+            // Keep the user's choice of sender when the list comes again.
+            let kept = s.sender.as_ref().and_then(|cur| accounts.iter().find(|a| a.id == cur.id && a.is_active));
+            s.sender = kept.or_else(|| net::pick_sender(&accounts)).map(|a| Sender { id: a.id.clone(), email: a.email_address.clone() });
+            s.accounts = accounts.clone();
             log::info!("KUBUNO: {} mail account(s), sender: {}", accounts.len(), s.sender.is_some());
         }),
         Err(e) if session_expired(&e) => return begin_sign_in(),
@@ -1183,7 +1346,8 @@ fn send_mail() {
         load_sender();
         return set_notice("Votre boîte d'envoi n'est pas encore prête. Touchez Envoyer dans un instant.", true);
     };
-    let mail = match compose::build(&draft, &sender.id) {
+    let context = compose_context();
+    let mail = match compose::build(&draft, &sender.id, &context) {
         Ok(mail) => mail,
         Err(e) => return set_notice(&e.message(), true),
     };
@@ -1193,10 +1357,10 @@ fn send_mail() {
     let key = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let key = match &s.compose.attempt {
-            Some(a) if a.draft == draft && a.sender_id == sender.id => a.key.clone(),
+            Some(a) if a.draft == draft && a.sender_id == sender.id && a.context == context => a.key.clone(),
             _ => net::new_key(),
         };
-        s.compose.attempt = Some(Attempt { key: key.clone(), draft: draft.clone(), sender_id: sender.id.clone() });
+        s.compose.attempt = Some(Attempt { key: key.clone(), draft: draft.clone(), sender_id: sender.id.clone(), context: context.clone() });
         s.compose.sending = true;
         s.compose.notice = "Envoi en cours…".to_string();
         s.compose.notice_is_error = false;
@@ -1243,6 +1407,11 @@ fn finish_send(key: String, result: Result<(), ApiError>) {
                 s.flash = "Message envoyé.".to_string();
                 if unchanged && s.screen == Screen::Compose {
                     s.screen = Screen::Inbox;
+                    // A reply was written from the reader: the list it came from is shown again.
+                    s.reader_gen = s.reader_gen.wrapping_add(1);
+                    s.open = None;
+                    s.thread_msgs.clear();
+                    s.reader = Reader::Loading;
                 }
             });
             if unchanged {
@@ -1304,6 +1473,8 @@ fn begin_sign_in() {
         // The next session may be another account: its sender is looked up again, and nothing of the last compose
         // (a send in flight included) is answered into it.
         s.sender = None;
+        s.accounts.clear();
+        s.thread_msgs.clear();
         s.sender_checked = false;
         s.sender_loading = false;
         s.sender_gen = s.sender_gen.wrapping_add(1);
@@ -2325,7 +2496,7 @@ mod tests {
         assert!(notice().starts_with("Message refusé par la politique de contenu"), "the server's reason is shown: {}", notice());
         let scope = state_scope();
         assert_eq!((scope.text("compose_status_color"), scope.text("compose_send_bg")), (Some(NOTICE_ERROR), Some(SEND_READY)));
-        assert_eq!(typed_draft(), Draft { to: "bob@x.org".into(), subject: "Sujet".into(), body: "Corps".into() }, "the text is still there");
+        assert_eq!(typed_draft(), Draft { to: "bob@x.org".into(), subject: "Sujet".into(), body: "Corps".into(), ..Draft::default() }, "the text is still there");
         // The same message again (a tap on Send): same key, so the server can never deliver it twice.
         on_event(&tap("send_mail"));
         testing::wait_until(|| screen() == Screen::Inbox);
@@ -2368,7 +2539,7 @@ mod tests {
         let draft = typed_draft();
         STATE.with(|s| {
             let mut s = s.borrow_mut();
-            s.compose.attempt = Some(Attempt { key: key.into(), draft, sender_id: "acc-1".into() });
+            s.compose.attempt = Some(Attempt { key: key.into(), draft, sender_id: "acc-1".into(), context: compose::Context::default() });
             s.compose.sending = true;
         });
     }
@@ -2420,7 +2591,7 @@ mod tests {
         type_message("lea@x.org", "Autre", "Autre corps");
         finish_send("k1".into(), Ok(()));
         assert_eq!(screen(), Screen::Compose, "the new message keeps the screen");
-        assert_eq!(typed_draft(), Draft { to: "lea@x.org".into(), subject: "Autre".into(), body: "Autre corps".into() });
+        assert_eq!(typed_draft(), Draft { to: "lea@x.org".into(), subject: "Autre".into(), body: "Autre corps".into(), ..Draft::default() });
         assert_eq!(state_scope().text("flash"), Some("Message envoyé."));
         assert!(!STATE.with(|s| s.borrow().compose.sending));
         testing::wait_until(|| state_scope().text("status") == Some(""));
@@ -2470,7 +2641,7 @@ mod tests {
         assert_eq!(state_scope().text("compose_body_preview"), Some("Bonjour"));
         input_key(InputKey::Enter);
         assert!(input_focused().is_none());
-        assert_eq!(typed_draft(), Draft { to: "zoe@kubuno.test".into(), subject: "Sujet".into(), body: "Bonjour".into() });
+        assert_eq!(typed_draft(), Draft { to: "zoe@kubuno.test".into(), subject: "Sujet".into(), body: "Bonjour".into(), ..Draft::default() });
         // The fields cap what is typed, as the checks do.
         for (name, cap) in [(FIELD_TO, compose::MAX_TO_CHARS), (FIELD_SUBJECT, compose::MAX_SUBJECT_CHARS), (FIELD_BODY, compose::MAX_BODY_CHARS)] {
             assert!(COMPOSE.contains(&format!(r#"x:Name="{name}""#)) && COMPOSE.contains(&format!(r#"MaxLength="{cap}""#)), "{name}");
@@ -3175,6 +3346,132 @@ mod tests {
         on_event(&tap("select_mode"));
         assert!(!STATE.with(|s| s.borrow().selecting));
         assert_eq!(state_scope().text("can_select"), Some(""));
+    }
+
+    // ── Replying, forwarding, Cc and the sender ───────────────────────────────────────────────────────────────────────
+
+    /// The reader on a conversation whose last message is from Alice to the user, with the user's account known.
+    fn reading_a_message(base: &str) {
+        inbox_on(base);
+        let mut m = message("m7", "Alice Nguyen", "alice@kubuno.test", "On se voit lundi ?");
+        m.to = vec![Address { name: "Zoé".into(), email: "zoe@kubuno.test".into() }, Address { name: String::new(), email: "bob@x.org".into() }];
+        m.cc = vec![Address { name: "Carl".into(), email: "carl@y.net".into() }];
+        m.subject = "Plan".into();
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.thread_msgs = vec![m];
+            s.accounts = vec![MailAccount { id: "acc-1".into(), email_address: "zoe@kubuno.test".into(), is_active: true, ..MailAccount::default() }];
+            s.sender = Some(Sender { id: "acc-1".into(), email: "zoe@kubuno.test".into() });
+            s.sender_checked = true;
+        });
+        reader_on("t0");
+    }
+
+    #[test]
+    fn a_reply_opens_the_compose_screen_filled_and_closing_goes_back_to_the_reader() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        reading_a_message(&mock.base);
+        on_event(&named("reply_thread", "reply_button"));
+        assert_eq!(view_index(), IDX_COMPOSE);
+        assert_eq!(input_value(FIELD_TO).as_deref(), Some("Alice Nguyen <alice@kubuno.test>"));
+        assert_eq!(input_value(FIELD_SUBJECT).as_deref(), Some("Re: Plan"));
+        assert_eq!(input_value(FIELD_BODY).as_deref(), Some(""));
+        assert_eq!(input_focused().as_deref(), Some(FIELD_BODY), "the keyboard goes to the message: the recipient is there");
+        let scope = state_scope();
+        assert_eq!(scope.text("compose_title"), Some("Répondre"));
+        assert_eq!((scope.text("compose_has_quote"), scope.text("compose_has_cc")), (Some("1"), Some("")));
+        assert!(scope.text("compose_quote").is_some_and(|q| q.contains("> On se voit lundi ?")));
+        on_event(&tap("close_compose"));
+        assert_eq!(screen(), Screen::Thread, "back to the conversation it was opened from");
+        assert!(STATE.with(|s| s.borrow().open.is_some()));
+    }
+
+    #[test]
+    fn a_reply_to_all_fills_cc_and_the_message_is_sent_with_its_quote_and_the_answered_id() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        reading_a_message(&mock.base);
+        on_event(&named("replyall_thread", "replyall_button"));
+        assert_eq!(input_value(FIELD_TO).as_deref(), Some("Alice Nguyen <alice@kubuno.test>, bob@x.org"), "the user is left out");
+        assert_eq!(input_value(FIELD_CC).as_deref(), Some("Carl <carl@y.net>"));
+        assert_eq!(state_scope().text("compose_has_cc"), Some("1"));
+        input_set_value(FIELD_BODY, "Lundi, oui.");
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| screen() == Screen::Inbox);
+        let sent = sends(&mock);
+        assert_eq!(sent.len(), 1);
+        let body = sent[0].json();
+        assert_eq!(body["reply_to_id"], "m7");
+        assert_eq!(body["subject"], "Re: Plan");
+        assert_eq!(body["to_addresses"][1], serde_json::json!({ "name": null, "email": "bob@x.org" }));
+        assert_eq!(body["cc_addresses"][0], serde_json::json!({ "name": "Carl", "email": "carl@y.net" }));
+        assert!(body.get("bcc_addresses").is_none(), "an empty Bcc is not sent");
+        let html = body["body_html"].as_str().unwrap_or_default();
+        assert!(html.starts_with("<p>Lundi, oui.</p><br><div>Le "), "{html}");
+        assert!(html.contains("a écrit :</div><blockquote><p>On se voit lundi ?</p></blockquote>"), "{html}");
+        assert!(STATE.with(|s| s.borrow().open.is_none() && s.borrow().compose.quote_html.is_empty()), "the reader is left and the compose state is fresh");
+    }
+
+    #[test]
+    fn a_forward_needs_no_text_of_its_own_and_a_dropped_quote_is_not_sent() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        reading_a_message(&mock.base);
+        on_event(&named("forward_thread", "forward_button"));
+        assert_eq!(state_scope().text("compose_title"), Some("Transférer"));
+        assert_eq!(input_value(FIELD_SUBJECT).as_deref(), Some("Fwd: Plan"));
+        assert_eq!(input_focused().as_deref(), Some(FIELD_TO), "a forward starts with the recipient");
+        input_set_value(FIELD_TO, "lea@x.org");
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| screen() == Screen::Inbox);
+        let body = sends(&mock)[0].json();
+        assert!(body.get("reply_to_id").is_none(), "a forward answers nothing");
+        let html = body["body_html"].as_str().unwrap_or_default();
+        assert!(html.contains("Message transféré") && html.contains("On se voit lundi ?"), "{html}");
+
+        // A reply without its quote, and without text, is refused; with text it is sent bare.
+        reading_a_message(&mock.base);
+        on_event(&named("reply_thread", "reply_button"));
+        on_event(&named("drop_quote", "drop_quote_button"));
+        assert_eq!(state_scope().text("compose_has_quote"), Some(""));
+        on_event(&tap("send_mail"));
+        assert_eq!(notice(), "Écrivez votre message.");
+        input_set_value(FIELD_BODY, "Merci");
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| sends(&mock).len() == 2);
+        assert_eq!(sends(&mock)[1].json()["body_html"], "<p>Merci</p>");
+    }
+
+    #[test]
+    fn cc_and_bcc_are_typed_behind_the_toggle_and_the_sender_can_be_switched() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        composing(&mock.base);
+        assert_eq!((state_scope().text("compose_has_cc"), state_scope().text("compose_cc_label")), (Some(""), Some("Cc/Cci")));
+        on_event(&tap("toggle_cc"));
+        assert_eq!((state_scope().text("compose_has_cc"), state_scope().text("compose_cc_label")), (Some("1"), Some("Masquer Cc/Cci")));
+        type_message("zoe@kubuno.test", "Sujet", "Corps");
+        input_set_value(FIELD_CC, "lea@x.org");
+        input_set_value(FIELD_BCC, "bob@y.org");
+        // Two active accounts: the From line offers to change, and a tap picks the next.
+        STATE.with(|s| {
+            s.borrow_mut().accounts = vec![
+                MailAccount { id: "acc-1".into(), email_address: "zoe@kubuno.test".into(), is_active: true, ..MailAccount::default() },
+                MailAccount { id: "acc-2".into(), email_address: "zoe@autre.org".into(), is_active: true, ..MailAccount::default() },
+                MailAccount { id: "acc-3".into(), email_address: "old@x.org".into(), is_active: false, ..MailAccount::default() },
+            ];
+        });
+        assert_eq!(state_scope().text("compose_from"), Some("De : zoe@kubuno.test (changer)"));
+        on_event(&named("cycle_sender", "compose_from_row"));
+        assert_eq!(state_scope().text("compose_from"), Some("De : zoe@autre.org (changer)"));
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| screen() == Screen::Inbox);
+        let body = sends(&mock)[0].json();
+        assert_eq!(body["account_id"], "acc-2", "the chosen account sends");
+        assert_eq!(body["cc_addresses"][0]["email"], "lea@x.org");
+        assert_eq!(body["bcc_addresses"][0]["email"], "bob@y.org");
+        assert_eq!(input_value(FIELD_CC).as_deref(), Some(""), "the fields are emptied after the send");
     }
 
     /// An ISO-8601 UTC timestamp for an epoch second (for the sample data of the PNG test).
