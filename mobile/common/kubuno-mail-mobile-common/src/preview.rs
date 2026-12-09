@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The scenes, in the order the PNG files are numbered.
-pub const SCENES: &[&str] = &["inbox", "thread", "menu", "thread-menu", "move", "labels", "confirm", "compose", "settings"];
+pub const SCENES: &[&str] = &["inbox", "inbox-selected", "thread", "menu", "thread-menu", "move", "labels", "confirm", "compose", "settings"];
 
 /// An ISO-8601 UTC timestamp for an epoch second.
 fn iso(epoch: i64) -> String {
@@ -116,6 +116,11 @@ pub fn preview_scene(index: usize) -> Option<usize> {
     let mut s = base_state();
     let view = match name {
         "inbox" => IDX_INBOX,
+        "inbox-selected" => {
+            s.selecting = true;
+            s.selection = vec!["t1".into(), "t3".into()];
+            IDX_INBOX
+        }
         "thread" | "thread-menu" | "move" | "labels" | "confirm" => {
             s.screen = Screen::Thread;
             s.open = s.threads.first().cloned();

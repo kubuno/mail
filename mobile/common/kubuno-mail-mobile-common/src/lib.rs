@@ -229,6 +229,8 @@ struct State {
     threads: Vec<ThreadSummary>,
     /// The conversations selected in the list (their ids), and the delete that waits for a yes.
     selection: Vec<String>,
+    /// The list is in selection mode (taps tick rows).
+    selecting: bool,
     confirm: Option<actions::Confirm>,
     /// The screen a sheet goes back to.
     sheet_back: Screen,
@@ -276,6 +278,7 @@ impl State {
             drafts: Vec::new(),
             threads: Vec::new(),
             selection: Vec::new(),
+            selecting: false,
             confirm: None,
             sheet_back: Screen::Inbox,
             has_more: false,
@@ -374,7 +377,7 @@ fn avatar_color(display: &str) -> &'static str {
 
 /// One row of the conversation list. The conditional parts are flags (`unread`, `read`, `flagged`, `has_attachments`)
 /// the view shows or drops with `Visible`, and the colours (`avatar_bg`, `row_bg`, `date_color`) are bound too.
-fn thread_row(t: &ThreadSummary, clock: Clock) -> Scope {
+fn thread_row(t: &ThreadSummary, clock: Clock, selected: bool) -> Scope {
     let subject = text::one_line(&t.subject);
     let initials_of = if t.last_sender_name.trim().is_empty() { &t.last_sender_email } else { &t.last_sender_name };
     let unread = t.is_unread();
@@ -386,7 +389,9 @@ fn thread_row(t: &ThreadSummary, clock: Clock) -> Scope {
         .set("snippet", text::truncate_chars(&text::clean_preview(&t.snippet), 140))
         .set("date", time::fmt_row_date(&t.last_message_at, clock.now, clock.offset))
         .set("date_color", if unread { DATE_UNREAD } else { DATE_READ })
-        .set("row_bg", if unread { ROW_UNREAD } else { ROW_READ })
+        .set("row_bg", if selected { selection::ROW_SELECTED } else if unread { ROW_UNREAD } else { ROW_READ })
+        .set("selected", flag(selected))
+        .set("unselected", flag(!selected))
         .set("unread", flag(unread))
         .set("read", flag(!unread))
         .set("flagged", flag(t.is_starred))
@@ -570,7 +575,15 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
         .set("flash", s.flash.clone())
         .set("has_footer", flag(!footer.is_empty()))
         .set("footer", footer)
-        .list("threads", s.threads.iter().map(|t| thread_row(t, clock)).collect())
+        .list("threads", s.threads.iter().map(|t| thread_row(t, clock, selection::is_selected(s, &t.id))).collect())
+        // The selection bar replaces the list's bar while ticking.
+        .set("bar_normal", flag(!selection::active(s)))
+        .set("bar_select", flag(selection::active(s)))
+        .set("can_select", flag(!s.folder.is_drafts()))
+        .set("select_count", selection::count_text(s.selection.len()))
+        .set("select_has_unread", flag(s.threads.iter().any(|t| selection::is_selected(s, &t.id) && t.unread_count > 0)))
+        .set("select_all_read", flag(!s.threads.iter().any(|t| selection::is_selected(s, &t.id) && t.unread_count > 0)))
+        .set("fab", flag(!selection::active(s)))
         .set("thread_subject", if subject.is_empty() && s.open.is_some() { "(sans objet)".to_string() } else { subject })
         .set("thread_flagged", flag(s.open.as_ref().is_some_and(|t| t.is_starred)))
         .set("thread_unflagged", flag(s.open.as_ref().is_some_and(|t| !t.is_starred)))
@@ -633,7 +646,20 @@ fn on_event(ev: &TapEvent) {
         return;
     }
     match ev.handler.as_str() {
-        "open_thread" => open_thread(ev.item),
+        "open_thread" => {
+            if STATE.with(|s| selection::active(&s.borrow())) {
+                selection::toggle(ev.item);
+            } else {
+                open_thread(ev.item);
+            }
+        }
+        "select_mode" => selection::enter(),
+        "cancel_select" => selection::exit(),
+        "select_all" => selection::toggle_all(),
+        "bulk_archive" => selection::archive(),
+        "bulk_trash" => selection::trash(),
+        "bulk_read" => selection::read_toggle(),
+        "bulk_more" => selection::more(),
         "close_thread" => close_thread(),
         "retry_thread" => retry_thread(),
         "refresh" => refresh(),
@@ -734,6 +760,7 @@ fn finish_load(gen: u64, result: Result<ThreadPage, ApiError>) {
             s.has_more = page.has_more && page.cursor.is_some();
             s.cursor = page.cursor;
             s.threads = page.threads;
+            selection::prune(&mut s);
         }),
         Err(e) if session_expired(&e) => return begin_sign_in(),
         Err(e) => {
@@ -805,6 +832,8 @@ fn go_folder(folder: Folder) {
         s.screen = Screen::Inbox;
         s.flash.clear();
         if s.folder != folder {
+            s.selection.clear();
+            s.selecting = false;
             s.folder = folder;
             s.threads.clear();
             s.drafts.clear();
@@ -1257,6 +1286,7 @@ fn begin_sign_in() {
         s.screen = Screen::SignIn;
         s.folder = Folder::Inbox;
         s.selection.clear();
+        s.selecting = false;
         s.confirm = None;
         s.labels.clear();
         s.counts = None;
@@ -3002,6 +3032,149 @@ mod tests {
         actions::apply(actions::Action::SetRead(true), vec!["t0".into(), "t1".into()]);
         actions::apply(actions::Action::Label { id: "l1".into(), add: false }, vec!["t0".into()]);
         assert!(writes(&mock).is_empty());
+    }
+
+    // ── Selecting several conversations ───────────────────────────────────────────────────────────────────────────────
+
+    fn tap_row(handler: &str, item: usize) {
+        let mut ev = tap(handler);
+        ev.item = Some(item);
+        on_event(&ev);
+    }
+
+    fn selected_ids() -> Vec<String> {
+        STATE.with(|s| s.borrow().selection.clone())
+    }
+
+    /// An inbox of `n` conversations, `unread` of the first ones unread, in selection mode.
+    fn selecting_on(base: &str, n: usize, unread: usize) {
+        inbox(n);
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.session = Some(testing::test_session(base));
+            for t in s.threads.iter_mut().take(unread) {
+                t.unread_count = 1;
+            }
+        });
+        on_event(&tap("select_mode"));
+    }
+
+    #[test]
+    fn the_select_button_turns_taps_into_ticks_and_the_bar_counts_them() {
+        let _ui = testing::ui_lock();
+        inbox(4);
+        let scope = state_scope();
+        assert_eq!((scope.text("bar_normal"), scope.text("bar_select"), scope.text("fab")), (Some("1"), Some(""), Some("1")));
+        on_event(&tap("select_mode"));
+        let scope = state_scope();
+        assert_eq!((scope.text("bar_normal"), scope.text("bar_select"), scope.text("fab")), (Some(""), Some("1"), Some("")));
+        assert_eq!(scope.text("select_count"), Some("Sélectionnez des conversations"));
+        tap_row("open_thread", 1);
+        assert_eq!(screen(), Screen::Inbox, "a tap ticks, it does not open");
+        tap_row("open_thread", 3);
+        assert_eq!(selected_ids(), ["t1", "t3"]);
+        let scope = state_scope();
+        assert_eq!(scope.text("select_count"), Some("2 sélectionnées"));
+        let rows = scope.items("threads").expect("rows");
+        assert_eq!((rows[1].text("selected"), rows[1].text("unselected"), rows[1].text("row_bg")), (Some("1"), Some(""), Some(selection::ROW_SELECTED)));
+        assert_eq!((rows[0].text("selected"), rows[0].text("unselected")), (Some(""), Some("1")));
+        tap_row("open_thread", 1);
+        assert_eq!(selected_ids(), ["t3"], "a second tap unticks");
+        assert_eq!(state_scope().text("select_count"), Some("1 sélectionnée"));
+        on_event(&tap("select_all"));
+        assert_eq!(selected_ids().len(), 4);
+        on_event(&tap("select_all"));
+        assert!(selected_ids().is_empty(), "all ticked: the same button clears");
+        tap_row("open_thread", 0);
+        on_event(&tap("cancel_select"));
+        assert!(selected_ids().is_empty() && !STATE.with(|s| s.borrow().selecting), "closing the bar forgets the ticks");
+        tap_row("open_thread", 2);
+        assert_eq!(screen(), Screen::Thread, "outside the mode a tap opens");
+    }
+
+    #[test]
+    fn a_bulk_archive_acts_on_every_ticked_conversation_and_leaves_the_mode() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        selecting_on(&mock.base, 4, 0);
+        tap_row("open_thread", 0);
+        tap_row("open_thread", 2);
+        on_event(&tap("bulk_archive"));
+        assert_eq!(ids(), ["t1", "t3"]);
+        assert!(!STATE.with(|s| s.borrow().selecting) && selected_ids().is_empty());
+        testing::wait_until(|| flash() == "2 conversations archivées.");
+        assert_eq!(writes(&mock), ["POST /threads/t0/move", "POST /threads/t2/move"]);
+        // With nothing ticked a bulk button does nothing.
+        on_event(&tap("select_mode"));
+        on_event(&tap("bulk_archive"));
+        on_event(&tap("bulk_trash"));
+        assert_eq!(view_index(), IDX_INBOX);
+        assert_eq!(writes(&mock).len(), 2);
+    }
+
+    #[test]
+    fn a_bulk_delete_asks_with_the_count_and_a_bulk_read_follows_what_is_unread() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        selecting_on(&mock.base, 3, 1);
+        tap_row("open_thread", 0);
+        tap_row("open_thread", 1);
+        let scope = state_scope();
+        assert_eq!((scope.text("select_has_unread"), scope.text("select_all_read")), (Some("1"), Some("")));
+        on_event(&tap("bulk_trash"));
+        assert_eq!(view_index(), IDX_CONFIRM);
+        assert_eq!(state_scope().text("confirm_title"), Some("Supprimer 2 conversations ?"));
+        on_event(&tap("confirm_no"));
+        assert_eq!(screen(), Screen::Inbox);
+        assert_eq!(selected_ids(), ["t0", "t1"], "cancelled: the ticks stay");
+        on_event(&tap("bulk_read"));
+        assert_eq!(STATE.with(|s| s.borrow().threads.iter().map(|t| t.unread_count).collect::<Vec<_>>()), [0, 0, 0], "something unread: the bar marks read");
+        testing::wait_until(|| writes(&mock).len() == 1 && !flash().is_empty());
+        assert_eq!(writes(&mock), ["POST /threads/t0/read"], "t1 was read already: no call for it");
+        // Everything ticked is read now: the same button marks unread.
+        on_event(&tap("select_mode"));
+        tap_row("open_thread", 1);
+        assert_eq!((state_scope().text("select_has_unread"), state_scope().text("select_all_read")), (Some(""), Some("1")));
+        on_event(&tap("bulk_read"));
+        assert_eq!(STATE.with(|s| s.borrow().threads[1].unread_count), 1);
+        // The delete, confirmed.
+        on_event(&tap("select_mode"));
+        tap_row("open_thread", 0);
+        tap_row("open_thread", 2);
+        on_event(&tap("bulk_trash"));
+        on_event(&tap("confirm_yes"));
+        assert_eq!(ids(), ["t1"]);
+        assert!(!STATE.with(|s| s.borrow().selecting));
+        testing::wait_until(|| writes(&mock).iter().filter(|w| w.starts_with("DELETE")).count() == 2);
+    }
+
+    #[test]
+    fn the_sheet_of_the_bar_acts_on_the_selection() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        selecting_on(&mock.base, 3, 0);
+        on_event(&tap("bulk_more"));
+        assert_eq!(view_index(), IDX_INBOX, "nothing ticked: no sheet");
+        tap_row("open_thread", 0);
+        tap_row("open_thread", 1);
+        on_event(&tap("bulk_more"));
+        assert_eq!(view_index(), IDX_THREAD_MENU);
+        assert_eq!(state_scope().text("sheet_count"), Some("2 conversations"));
+        on_event(&tap("sheet_star"));
+        assert_eq!(screen(), Screen::Inbox);
+        assert_eq!(STATE.with(|s| s.borrow().threads.iter().filter(|t| t.is_starred).count()), 2);
+        testing::wait_until(|| writes(&mock).len() == 2);
+        assert!(!STATE.with(|s| s.borrow().selecting));
+        // Another place: the ticks do not follow.
+        selecting_on(&mock.base, 3, 0);
+        tap_row("open_thread", 0);
+        go_folder(Folder::Sent);
+        assert!(selected_ids().is_empty() && !STATE.with(|s| s.borrow().selecting));
+        // The drafts are not selectable.
+        go_folder(Folder::Drafts);
+        on_event(&tap("select_mode"));
+        assert!(!STATE.with(|s| s.borrow().selecting));
+        assert_eq!(state_scope().text("can_select"), Some(""));
     }
 
     /// An ISO-8601 UTC timestamp for an epoch second (for the sample data of the PNG test).

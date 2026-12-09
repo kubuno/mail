@@ -16,6 +16,10 @@
 
   The title is the place's (folder, starred, drafts, label). The bottom bar (go_folder, by x:Name folder_<place>) shows the active
   place in blue through the flags tab_on_<place> / tab_off_<place> and the bound label colour tab_<place>.
+  Selection: the select button (select_mode) puts the list in selection mode (bar_select / bar_normal swap the bars); a tap on
+  a row then ticks it (selected / unselected flags swap the avatar for a check, the row turns pale blue); the bar has
+  cancel_select, select_all, bulk_archive, bulk_trash (asks first), bulk_read (marks read, or unread when all are read)
+  and bulk_more (the sheet: star, mark unread, move, labels, spam, over the selection). select_count says how many.
   Handlers: open_thread, refresh, load_more, open_account, open_compose (the pencil button), open_menu, go_folder.
   Shared vocabulary, light theme, logical px (~390 wide). Screen root is a Panel.
 -->
@@ -23,10 +27,22 @@
        Layout="Dock" BackColor="#FFFFFF">
 
   <Stack Dock="Top">
-    <Stack Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 10, 0" BackColor="#FFFFFF">
+    <!-- The selection bar (while ticking conversations) -->
+    <Stack Visible="{Bind bar_select}" Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 10, 0" BackColor="#E8F0FE">
+      <IconButton x:Name="cancel_select" OnClick="cancel_select" Icon="X" Diameter="40" IconSize="22" IconColor="#5F6368"/>
+      <Label Stack.Fill="true" Text="{Bind select_count}" Role="Body" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis" Padding="6, 0, 0, 0"/>
+      <IconButton x:Name="select_all" OnClick="select_all" Icon="CheckCheck" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="bulk_archive" OnClick="bulk_archive" Icon="Archive" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="bulk_trash" OnClick="bulk_trash" Icon="Trash2" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="bulk_read_on" Visible="{Bind select_has_unread}" OnClick="bulk_read" Icon="MailOpen" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="bulk_read_off" Visible="{Bind select_all_read}" OnClick="bulk_read" Icon="Mail" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="bulk_more" OnClick="bulk_more" Icon="Ellipsis" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+    </Stack>
+    <Stack Visible="{Bind bar_normal}" Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 10, 0" BackColor="#FFFFFF">
       <IconButton x:Name="menu_button" OnClick="open_menu" Icon="Menu" Diameter="40" IconSize="22" IconColor="#5F6368"/>
       <Label Stack.Fill="true" Text="{Bind title}" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis" Padding="6, 0, 0, 0"/>
       <IconButton Icon="Search" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="select_button" Visible="{Bind can_select}" OnClick="select_mode" Icon="CircleCheck" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="refresh_button" OnClick="refresh" Icon="RefreshCw" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="settings_button" OnClick="open_account" Icon="Settings" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <Stack x:Name="account" OnClick="open_account" CrossAlign="Center" Justify="Center"
@@ -79,8 +95,11 @@
       <Repeater Items="threads">
         <Stack x:Name="thread_row" OnClick="open_thread" Direction="LeftToRight" CrossAlign="Center" Gap="12"
                Padding="16, 10, 16, 10" BackColor="{Bind row_bg}">
-          <Stack CrossAlign="Center" Justify="Center" BackColor="{Bind avatar_bg}" CornerRadius="9999" Width="40" Height="40">
+          <Stack Visible="{Bind unselected}" CrossAlign="Center" Justify="Center" BackColor="{Bind avatar_bg}" CornerRadius="9999" Width="40" Height="40">
             <Label Text="{Bind initials}" Role="Body" FontWeight="SemiBold" ForeColor="#FFFFFF"/>
+          </Stack>
+          <Stack Visible="{Bind selected}" CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="9999" Width="40" Height="40">
+            <Icon Name="Check" Size="22" ForeColor="#FFFFFF"/>
           </Stack>
           <Stack Stack.Fill="true" Gap="2">
             <!-- Sender (bold when unread) and date -->
@@ -113,7 +132,7 @@
 
   <!-- Compose button (a tap opens the new message) -->
   <Panel Dock="Fill" Layout="Absolute">
-    <Stack x:Name="compose_button" OnClick="open_compose" CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="16" Elevation="Lg"
+    <Stack x:Name="compose_button" Visible="{Bind fab}" OnClick="open_compose" CrossAlign="Center" Justify="Center" BackColor="#1A73E8" CornerRadius="16" Elevation="Lg"
            Width="56" Height="56" X="318" Y="548">
       <Icon Name="SquarePen" Size="24" ForeColor="#FFFFFF"/>
     </Stack>
