@@ -13,6 +13,8 @@
 //! write a new plain-text message to one or more addresses and send it. Reply, forward, attachments, drafts, rich
 //! text, archive, delete, star, mark unread, the other folders, labels, search, settings and attachment download are
 //! still to be ported.
+// Clippy on the Android target wrongly reports the (already `const`) thread-local initializers as non-const.
+#![allow(clippy::missing_const_for_thread_local)]
 
 mod compose;
 mod net;
@@ -1182,6 +1184,7 @@ mod tests {
 
     #[test]
     fn every_screen_renders() {
+        let _ui = testing::ui_lock();
         for src in VIEWS {
             assert!(render_view(src, 1080, 2340, None, None).is_some());
         }
@@ -1189,6 +1192,7 @@ mod tests {
 
     #[test]
     fn the_screen_indexes_point_at_their_views() {
+        let _ui = testing::ui_lock();
         assert_eq!(VIEWS[IDX_INBOX], INBOX);
         assert_eq!(VIEWS[IDX_COMPOSE], COMPOSE);
         assert_eq!(VIEWS[IDX_SETTINGS], SETTINGS);
@@ -1199,6 +1203,7 @@ mod tests {
 
     #[test]
     fn a_launch_without_an_account_opens_the_sign_in() {
+        let _ui = testing::ui_lock();
         reset();
         assert_eq!(screen(), Screen::SignIn);
         assert_eq!(view_index(), SIGNIN_FIRST, "the server screen of the shared sign-in");
@@ -1206,6 +1211,7 @@ mod tests {
 
     #[test]
     fn a_row_shows_the_sender_subject_snippet_and_date() {
+        let _ui = testing::ui_lock();
         inbox(0);
         let mut t = thread("t1", "Rapport trimestriel à valider", "Alice Nguyen", "2026-10-19T09:42:00Z");
         t.unread_count = 1;
@@ -1230,6 +1236,7 @@ mod tests {
 
     #[test]
     fn a_read_plain_row_has_no_marks_and_falls_back_on_the_address() {
+        let _ui = testing::ui_lock();
         inbox(0);
         let mut t = thread("t1", "  \n ", "", "2026-05-02T08:00:00Z");
         t.last_sender_email = "no-reply@github.com".into();
@@ -1249,6 +1256,7 @@ mod tests {
 
     #[test]
     fn the_footer_follows_the_paging_state() {
+        let _ui = testing::ui_lock();
         inbox(2);
         let footer = || state_scope().text("footer").map(str::to_string);
         assert_eq!(footer().as_deref(), Some(""), "nothing older");
@@ -1276,6 +1284,7 @@ mod tests {
 
     #[test]
     fn tapping_a_row_opens_that_conversation() {
+        let _ui = testing::ui_lock();
         inbox(5);
         open_thread(Some(3)); // no session: the fetch bails, but the navigation is recorded
         assert_eq!(view_index(), IDX_THREAD);
@@ -1291,6 +1300,7 @@ mod tests {
 
     #[test]
     fn a_tap_outside_the_rows_does_nothing() {
+        let _ui = testing::ui_lock();
         inbox(2);
         open_thread(None);
         open_thread(Some(9));
@@ -1300,6 +1310,7 @@ mod tests {
 
     #[test]
     fn the_reader_shows_each_message_with_sender_date_recipients_and_body() {
+        let _ui = testing::ui_lock();
         inbox(1);
         open_thread(Some(0));
         let mut m1 = message("m1", "Alice Nguyen", "alice@kubuno.test", "Bonjour Camille,\n\nPeux-tu relire le rapport ?");
@@ -1335,6 +1346,7 @@ mod tests {
 
     #[test]
     fn an_empty_message_and_a_long_recipient_list_are_handled() {
+        let _ui = testing::ui_lock();
         let mut m = message("m", "Liste", "liste@x.org", "");
         m.body_text = None;
         m.to = (0..7).map(|i| Address { name: format!("Dest {i}"), email: format!("d{i}@x.org") }).collect();
@@ -1351,6 +1363,7 @@ mod tests {
 
     #[test]
     fn a_long_conversation_shows_its_newest_messages_and_says_so() {
+        let _ui = testing::ui_lock();
         let messages: Vec<MailMessage> = (0..MAX_MESSAGES + 2).map(|i| message(&format!("m{i}"), "A", "a@x.org", &format!("corps {i}"))).collect();
         let Reader::Loaded { messages: shown, hidden } = reader_from(&messages) else { panic!("loaded") };
         assert_eq!(hidden, 2);
@@ -1367,6 +1380,7 @@ mod tests {
 
     #[test]
     fn a_late_conversation_answer_is_ignored() {
+        let _ui = testing::ui_lock();
         inbox(2);
         open_thread(Some(0));
         let first = STATE.with(|s| s.borrow().reader_gen);
@@ -1382,6 +1396,7 @@ mod tests {
 
     #[test]
     fn a_failed_conversation_says_so_and_an_offline_error_keeps_the_session_screens() {
+        let _ui = testing::ui_lock();
         inbox(1);
         open_thread(Some(0));
         let gen = STATE.with(|s| s.borrow().reader_gen);
@@ -1393,6 +1408,7 @@ mod tests {
 
     #[test]
     fn an_expired_session_sends_the_user_back_to_sign_in() {
+        let _ui = testing::ui_lock();
         inbox(2);
         open_thread(Some(0));
         let gen = STATE.with(|s| s.borrow().reader_gen);
@@ -1404,6 +1420,7 @@ mod tests {
 
     #[test]
     fn a_late_list_answer_is_ignored_and_a_fresh_one_replaces_the_list() {
+        let _ui = testing::ui_lock();
         inbox(1);
         STATE.with(|s| s.borrow_mut().list_gen = 5);
         finish_load(4, Ok(page(&["a", "b"], false, None)));
@@ -1421,6 +1438,7 @@ mod tests {
 
     #[test]
     fn an_empty_inbox_and_a_failed_load_say_so_and_keep_the_rows() {
+        let _ui = testing::ui_lock();
         inbox(0);
         finish_load(0, Ok(ThreadPage::default()));
         assert_eq!(STATE.with(|s| s.borrow().status.clone()), "Aucun message dans la boîte de réception.");
@@ -1433,6 +1451,7 @@ mod tests {
 
     #[test]
     fn a_page_that_claims_more_without_a_cursor_does_not_loop() {
+        let _ui = testing::ui_lock();
         inbox(0);
         finish_load(0, Ok(page(&["a"], true, None)));
         assert!(!STATE.with(|s| s.borrow().has_more), "no cursor, no way to ask for the next page");
@@ -1440,6 +1459,7 @@ mod tests {
 
     #[test]
     fn older_conversations_are_appended_without_duplicates() {
+        let _ui = testing::ui_lock();
         inbox(0);
         finish_load(0, Ok(page(&["a", "b"], true, Some("c1"))));
         STATE.with(|s| s.borrow_mut().loading_more = true);
@@ -1459,6 +1479,7 @@ mod tests {
 
     #[test]
     fn a_cursor_that_does_not_move_ends_the_paging() {
+        let _ui = testing::ui_lock();
         inbox(0);
         finish_load(0, Ok(page(&["a"], true, Some("c1"))));
         finish_more(0, "c1".into(), Ok(page(&["b"], true, Some("c1"))));
@@ -1467,6 +1488,7 @@ mod tests {
 
     #[test]
     fn a_late_or_failed_older_page_is_handled() {
+        let _ui = testing::ui_lock();
         inbox(0);
         finish_load(0, Ok(page(&["a"], true, Some("c1"))));
         STATE.with(|s| {
@@ -1486,6 +1508,7 @@ mod tests {
 
     #[test]
     fn load_more_needs_a_next_page_and_never_runs_twice() {
+        let _ui = testing::ui_lock();
         inbox(1);
         load_more(); // no session
         assert!(!STATE.with(|s| s.borrow().loading_more));
@@ -1498,6 +1521,7 @@ mod tests {
 
     #[test]
     fn the_account_screen_shows_who_is_signed_in() {
+        let _ui = testing::ui_lock();
         inbox(0);
         STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -1519,6 +1543,7 @@ mod tests {
 
     #[test]
     fn events_are_routed_by_handler() {
+        let _ui = testing::ui_lock();
         inbox(3);
         let ev = |handler: &str, item: Option<usize>| TapEvent {
             name: None,
@@ -1607,6 +1632,7 @@ mod tests {
 
     #[test]
     fn the_client_sends_the_right_requests_and_parses_the_answers() {
+        let _ui = testing::ui_lock();
         let mock = mail_server();
         let session = testing::test_session(&mock.base);
         let api = session.api.clone();
@@ -1750,6 +1776,7 @@ mod tests {
 
     #[test]
     fn clearing_the_unread_mark_reports_what_there_was_to_clear() {
+        let _ui = testing::ui_lock();
         inbox(3);
         STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -1772,6 +1799,7 @@ mod tests {
 
     #[test]
     fn a_conversation_opened_without_a_session_is_not_marked_read() {
+        let _ui = testing::ui_lock();
         inbox(1);
         STATE.with(|s| s.borrow_mut().threads[0].unread_count = 2);
         open_thread(Some(0));
@@ -1782,6 +1810,7 @@ mod tests {
 
     #[test]
     fn the_servers_answer_settles_the_mark_and_a_failure_brings_it_back() {
+        let _ui = testing::ui_lock();
         inbox(2);
         STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -1842,6 +1871,7 @@ mod tests {
 
     #[test]
     fn the_pencil_opens_the_compose_screen_on_the_first_empty_field_and_closing_keeps_the_text() {
+        let _ui = testing::ui_lock();
         inbox(2);
         on_event(&tap("open_compose"));
         assert_eq!(view_index(), IDX_COMPOSE);
@@ -1863,6 +1893,7 @@ mod tests {
 
     #[test]
     fn a_draft_that_is_not_ready_says_what_is_missing_and_nothing_is_sent() {
+        let _ui = testing::ui_lock();
         let mock = mail_server();
         composing(&mock.base);
         assert_eq!(state_scope().text("compose_from"), Some("De : zoe@kubuno.test"));
@@ -1888,6 +1919,7 @@ mod tests {
 
     #[test]
     fn the_body_typed_is_read_back_by_its_end_as_it_is_typed() {
+        let _ui = testing::ui_lock();
         let mock = mail_server();
         composing(&mock.base);
         let changed = |name: &str, text: &str| on_event(&TapEvent { name: Some(name.into()), text: Some(text.into()), ..tap("compose_changed") });
@@ -2038,6 +2070,7 @@ mod tests {
 
     #[test]
     fn a_lost_connection_a_late_answer_or_an_ended_session_while_sending() {
+        let _ui = testing::ui_lock();
         let mock = mail_server();
         composing(&mock.base);
         type_message("bob@x.org", "Sujet", "Corps");
@@ -2097,6 +2130,7 @@ mod tests {
 
     #[test]
     fn signing_out_forgets_the_sender_the_draft_and_a_late_account_list() {
+        let _ui = testing::ui_lock();
         let mock = mail_server();
         composing(&mock.base);
         type_message("bob@x.org", "Sujet", "Corps");
@@ -2112,6 +2146,7 @@ mod tests {
 
     #[test]
     fn typing_in_the_compose_fields_reaches_the_app_through_the_engine() {
+        let _ui = testing::ui_lock();
         use kubuno_mobile_render::{input_key, register_input_fields, InputKey};
         let mock = mail_server();
         composing(&mock.base);
@@ -2166,6 +2201,7 @@ mod tests {
 
     #[test]
     fn the_star_and_the_paperclip_are_there_only_for_the_rows_that_have_them() {
+        let _ui = testing::ui_lock();
         list_of(vec![row("a", "Alice Nguyen", true, false, false), row("b", "Alice Nguyen", true, false, false)]);
         let none = render(INBOX);
         assert_eq!(pixels_of(&none, "#F9AB00"), 0, "no star");
@@ -2183,6 +2219,7 @@ mod tests {
 
     #[test]
     fn the_read_rows_are_tinted_and_the_unread_ones_are_white() {
+        let _ui = testing::ui_lock();
         list_of(vec![row("a", "Alice Nguyen", true, false, false), row("b", "Alice Nguyen", true, false, false)]);
         assert_eq!(pixels_of(&render(INBOX), ROW_READ), 0, "all unread: no tinted row");
         list_of(vec![row("a", "Alice Nguyen", false, false, false), row("b", "Alice Nguyen", true, false, false)]);
@@ -2195,6 +2232,7 @@ mod tests {
 
     #[test]
     fn an_avatar_has_the_colour_the_web_gives_its_sender() {
+        let _ui = testing::ui_lock();
         // Values taken from the web client's `avatarColor` (mail-app/helpers.ts) for the same names.
         for (name, web) in [
             ("Alice Nguyen", "#1A73E8"),
@@ -2226,6 +2264,7 @@ mod tests {
 
     #[test]
     fn the_send_button_is_paler_while_a_message_is_on_its_way() {
+        let _ui = testing::ui_lock();
         let mock = mail_server();
         composing(&mock.base);
         assert!(pixels_of(&render(COMPOSE), SEND_READY) > 1000);
@@ -2239,6 +2278,7 @@ mod tests {
 
     #[test]
     fn a_starred_conversation_shows_its_star_in_the_reader() {
+        let _ui = testing::ui_lock();
         inbox(1);
         STATE.with(|s| s.borrow_mut().threads[0].is_starred = true);
         open_thread(Some(0));
@@ -2254,6 +2294,7 @@ mod tests {
 
     #[test]
     fn the_empty_status_lines_are_dropped_not_left_as_blank_rows() {
+        let _ui = testing::ui_lock();
         list_of(Vec::new());
         STATE.with(|s| s.borrow_mut().status = String::new());
         let scope = state_scope();
@@ -2279,6 +2320,7 @@ mod tests {
 
     #[test]
     fn the_views_hold_only_the_lists_repeater_and_declare_what_the_app_relies_on() {
+        let _ui = testing::ui_lock();
         // The conditionals are Visible flags: the only Repeaters are the lists themselves.
         assert_eq!(INBOX.matches("<Repeater").count(), 1);
         assert_eq!(THREAD.matches("<Repeater").count(), 1);

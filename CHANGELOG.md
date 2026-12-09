@@ -9,6 +9,10 @@ number at release time, and CI publishes that section as the GitHub Release note
 
 ## [Unreleased]
 
+### Fixed
+- Mobile app: the Android build now passes `cargo clippy -D warnings` (a false-positive thread-local lint on the Android target is silenced), and the lock file follows the shared mobile crates.
+- Mobile app: the unit tests of the compose and send screens no longer fail at random when run in parallel (they now take the shared UI lock).
+
 ### Added
 - **Mobile app: read your mail from your Kubuno server.** The Rust mobile app's inbox is now
   driven by the live Mail module instead of placeholder rows. It opens the shared sign-in when no session is stored
