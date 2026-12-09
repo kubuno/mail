@@ -57,12 +57,12 @@ platform services of core's `kubuno-mobile-platform` crate (installed by the she
 Remaining gaps:
 
 - **No push, no background sync.** New mail is only announced while the app is used (the tick runs on touches, at most once a minute). Mail that arrives while the app is idle or closed needs remote push (FCM / APNs), which core does not provide, or a shell timer calling `sync_tick()`.
-- **Android needs the Java glue** (`mobile/android/build-apk.sh`, `has_code` and the activity in the Android crate's metadata) for the picker and notification taps. It only takes effect once the app pins a core mobile tag that contains it (`mobile-v0.1.3-alpha`, to be published): until then the attach button reports that the picker is unavailable, and an APK built from this crate with the manifest entries but without the glue must not be installed.
+- **Android needs the Java glue** (`mobile/android/build-apk.sh`, `has_code` and the activity in the Android crate's metadata) for the picker and notification taps. The app pins core tag `mobile-v0.1.3-alpha`, which contains it; an APK built with plain `cargo apk` (manifest entries but no glue) must not be installed.
 - Not ported from the Kotlin app: the `/changes` delta sync (replaced by the cache plus a reload), pull-to-refresh (the renderer has no gesture: a refresh button does it), choosing another sending identity than the mail accounts, rich HTML rendering (the text of the message is shown) and a multi-line editor (the renderer's text field is a single line, so a message is typed as one paragraph; the quoted message is kept apart and appended on send).
 
 ## Build
 
-The app depends on core's mobile crates by git tag (`mobile-v0.1.2-alpha`); no core checkout is needed.
+The app depends on core's mobile crates by git tag (`mobile-v0.1.3-alpha`); no core checkout is needed.
 
 ```bash
 # Portable app: tests, and the screens rendered to PNG files (any OS).
@@ -70,7 +70,7 @@ cargo test -p kubuno-mail-mobile-common
 cargo run  -p kubuno-mail-mobile-common --example render_views -- <font.ttf> <out-dir>
 
 # Android APK (needs the JDK 17+, the Android SDK + NDK and cargo-apk): the wrapper adds the Java glue to the APK
-# (the glue is in core's mobile-v0.1.3-alpha and later; plain `cargo apk build` in the crate also works without it).
+# (the glue is in the pinned core tag mobile-v0.1.3-alpha; plain `cargo apk build` gives an APK without it).
 bash android/build-apk.sh --target aarch64-linux-android
 
 # iOS (on a Mac with the iOS SDK).
