@@ -17,6 +17,7 @@ number at release time, and CI publishes that section as the GitHub Release note
 - Mobile app: the unit tests of the compose and send screens no longer fail at random when run in parallel (they now take the shared UI lock).
 
 ### Added
+- Mobile: offline cache (the inbox and the last opened conversations are kept in the device secure store and shown before the network answers, and a cached conversation stays readable offline), a sync tick for the shell and a new-mail notification hook with a deep link that opens the conversation.
 - Mobile: search across every folder (the server operators such as from: and has:attachment work); a result opens in the reader and closing it comes back to the results.
 - Mobile: drafts. What is typed is saved as a draft when leaving the compose screen (updated on the next save, removed by the server once sent); the Drafts list opens a draft to go on writing, and drafts can be selected and deleted.
 - Mobile: attachments. Files of a received message are listed in the reader and saved on the device with a tap; files can be added to a new message (up to 10 files, 20 MB in all) and are sent with it.

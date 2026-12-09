@@ -18,6 +18,8 @@
 
 mod actions;
 mod attach;
+mod cache;
+mod sync;
 mod compose;
 mod folders;
 mod net;
@@ -32,6 +34,7 @@ mod time;
 
 use std::cell::RefCell;
 
+pub use sync::{deep_link_thread, set_notify_hook, sync_tick, Notification};
 pub use attach::{set_picker, set_save_hook, PickedFile, Reader as FileReader};
 pub use preview::{preview_scene, SCENES as PREVIEW_SCENES};
 
@@ -317,6 +320,8 @@ struct State {
     /// The line under the attachments of the reader (downloading, saved, failed).
     att_status: String,
     search: search::Search,
+    /// The ids of the inbox's unread conversations the last sync saw (none: no sync yet, so nothing is announced).
+    synced_unread: Option<Vec<String>>,
     sender_checked: bool,
     sender_loading: bool,
     /// Bumped when the account changes, so a late answer for another account's list is ignored.
@@ -359,6 +364,7 @@ impl State {
             thread_msgs: Vec::new(),
             att_status: String::new(),
             search: search::Search::new(),
+            synced_unread: None,
             sender_checked: false,
             sender_loading: false,
             sender_gen: 0,
@@ -927,6 +933,7 @@ fn finish_load(gen: u64, result: Result<ThreadPage, ApiError>) {
     if STATE.with(|s| s.borrow().list_gen) != gen {
         return; // the list was reloaded, or the account changed, meanwhile
     }
+    let result_ok = result.is_ok();
     match result {
         Ok(page) => STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -944,6 +951,9 @@ fn finish_load(gen: u64, result: Result<ThreadPage, ApiError>) {
         }
     }
     publish();
+    if result_ok {
+        cache::persist_inbox();
+    }
 }
 
 /// Fetch the page of conversations older than the last one loaded and append it (`GET /threads?before=<cursor>`).
@@ -1116,6 +1126,14 @@ fn fetch_thread(id: String) {
         s.reader_gen = s.reader_gen.wrapping_add(1);
         s.reader_gen
     });
+    // What was kept the last time shows at once, while the network catches up (and stays when it cannot).
+    if let Some(kept) = cache::restore_thread(&id) {
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.reader = reader_from(&kept);
+            s.thread_msgs = kept;
+        });
+    }
     publish();
     let Some(api) = api() else { return };
     spawn(async move {
@@ -1143,6 +1161,7 @@ fn finish_thread(gen: u64, result: Result<ThreadDetail, ApiError>) {
             }
             s.reader = reader_from(&detail.messages);
             s.thread_msgs = detail.messages.clone();
+            cache::persist_thread(&detail.thread.id, &detail.messages);
             if api.is_some() {
                 let id = s.open.as_ref().map_or_else(|| detail.thread.id.clone(), |t| t.id.clone());
                 if let Some(unread) = clear_unread(&mut s, &id, detail.thread.unread_count) {
@@ -1153,7 +1172,13 @@ fn finish_thread(gen: u64, result: Result<ThreadDetail, ApiError>) {
         Err(e) if session_expired(&e) => return begin_sign_in(),
         Err(e) => {
             log::warn!("KUBUNO: conversation failed: {e}");
-            STATE.with(|s| s.borrow_mut().reader = Reader::Failed);
+            // A cached copy stays on screen; without one the reader says it failed.
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.thread_msgs.is_empty() {
+                    s.reader = Reader::Failed;
+                }
+            });
         }
     }
     publish();
@@ -1719,6 +1744,7 @@ fn begin_sign_in() {
         s.accounts.clear();
         s.thread_msgs.clear();
         s.search = search::Search::new();
+        s.synced_unread = None;
         s.sender_checked = false;
         s.sender_loading = false;
         s.sender_gen = s.sender_gen.wrapping_add(1);
@@ -1740,6 +1766,7 @@ fn signed_in(session: Session) {
         s.session = Some(session);
         s.screen = Screen::Inbox;
     });
+    cache::restore_inbox();
     load_list();
     load_sender();
     load_labels();
@@ -1779,6 +1806,7 @@ fn sign_out() {
     // What was typed belongs to the account that is leaving.
     reset_compose_fields();
     let Some(session) = STATE.with(|s| s.borrow_mut().session.take()) else { return begin_sign_in() };
+    cache::clear(platform_store().as_ref(), &cache::account_of_session(&session));
     spawn(async move {
         let result = session.sign_out(platform_store()).await;
         post_ui(move || {
@@ -3719,6 +3747,80 @@ mod tests {
         assert_eq!(body["cc_addresses"][0]["email"], "lea@x.org");
         assert_eq!(body["bcc_addresses"][0]["email"], "bob@y.org");
         assert_eq!(input_value(FIELD_CC).as_deref(), Some(""), "the fields are emptied after the send");
+    }
+
+    // ── Offline cache, sync tick, notification hook ──────────────────────────────────────────────────────────────────
+
+    static NOTIFIED: std::sync::Mutex<Vec<Notification>> = std::sync::Mutex::new(Vec::new());
+
+    fn fake_notify(n: &Notification) {
+        if let Ok(mut v) = NOTIFIED.lock() {
+            v.push(n.clone());
+        }
+    }
+
+    #[test]
+    fn a_tick_learns_the_unread_first_then_announces_only_what_is_new() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        NOTIFIED.lock().map(|mut v| v.clear()).ok();
+        set_notify_hook(fake_notify);
+        sync_tick();
+        testing::wait_until(|| STATE.with(|s| s.borrow().synced_unread.is_some()));
+        assert!(NOTIFIED.lock().map(|v| v.is_empty()).unwrap_or(false), "the first tick only learns what is there");
+        // One of the two unread conversations was already known: the other is the new mail.
+        STATE.with(|s| s.borrow_mut().synced_unread = Some(vec!["t1".into()]));
+        sync_tick();
+        testing::wait_until(|| NOTIFIED.lock().map(|v| !v.is_empty()).unwrap_or(false));
+        let got = NOTIFIED.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].thread_id.as_str(), got[0].title.as_str(), got[0].body.as_str(), got[0].new_count), ("t2", "Alice Nguyen", "Sujet t2", 1));
+    }
+
+    #[test]
+    fn a_notification_opens_its_conversation_and_back_goes_to_the_inbox() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        deep_link_thread("../etc");
+        assert_eq!(screen(), Screen::Inbox, "an unsafe id is ignored");
+        deep_link_thread("t2");
+        assert_eq!(screen(), Screen::Thread);
+        assert_eq!(STATE.with(|s| s.borrow().open.as_ref().map(|t| t.id.clone())).as_deref(), Some("t2"));
+        on_event(&tap("close_thread"));
+        assert_eq!(screen(), Screen::Inbox);
+        // A conversation that is not in the list opens too (the reader asks the server for it).
+        deep_link_thread("t9");
+        assert_eq!(STATE.with(|s| s.borrow().open.as_ref().map(|t| t.id.clone())).as_deref(), Some("t9"));
+    }
+
+    #[test]
+    fn the_cached_inbox_shows_at_once_and_a_cached_conversation_survives_a_failed_fetch() {
+        let _ui = testing::ui_lock();
+        cache::TEST_ON.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mock = mail_server();
+        inbox(0);
+        STATE.with(|s| s.borrow_mut().session = Some(testing::test_session(&mock.base)));
+        let account = STATE.with(|s| cache::account_of_session(s.borrow().session.as_ref().expect("session")));
+        let store = kubuno_mobile_account::platform_store();
+        cache::save_list(store.as_ref(), &account, &[ThreadSummary { id: "c1".into(), subject: "En cache".into(), unread_count: 1, ..ThreadSummary::default() }]);
+        cache::restore_inbox();
+        assert_eq!(ids(), ["c1"], "the list kept last time shows before the network answers");
+        let mut kept = message("mc", "Alice", "alice@kubuno.test", "Texte gardé");
+        kept.subject = "En cache".into();
+        cache::save_thread(store.as_ref(), &account, "cached-404", &[kept]);
+        STATE.with(|s| s.borrow_mut().threads = vec![ThreadSummary { id: "cached-404".into(), ..ThreadSummary::default() }]);
+        open_thread(Some(0));
+        testing::wait_until(|| mock.seen().iter().any(|r| r.target.ends_with("/threads/cached-404")));
+        // Let the failed answer (a 404) be handled.
+        let waited = std::time::Instant::now();
+        testing::wait_until(|| waited.elapsed() > std::time::Duration::from_millis(400));
+        assert_eq!(STATE.with(|s| s.borrow().thread_msgs.len()), 1, "the cached copy stays when the server cannot be reached");
+        assert_eq!(state_scope().items("messages").map(<[_]>::len), Some(1));
+        cache::clear(store.as_ref(), &account);
+        cache::TEST_ON.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(cache::load_list(store.as_ref(), &account).is_none());
     }
 
     // ── Search ────────────────────────────────────────────────────────────────────────────────────────────────────────

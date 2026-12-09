@@ -618,7 +618,7 @@ pub async fn set_label(api: &ApiClient, id: &str, label: &str, add: bool) -> Res
 
 /// Whether `id` can sit in a URL path as it is: the server's ids are UUIDs, so letters, digits and hyphens only. The
 /// id comes from the server's own list, but a path built from text is validated anyway.
-fn is_safe_id(id: &str) -> bool {
+pub(crate) fn is_safe_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
