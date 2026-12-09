@@ -17,6 +17,7 @@
 #![allow(clippy::missing_const_for_thread_local)]
 
 mod actions;
+mod attach;
 mod compose;
 mod folders;
 mod net;
@@ -30,6 +31,7 @@ mod time;
 
 use std::cell::RefCell;
 
+pub use attach::{set_picker, set_save_hook, PickedFile, Reader as FileReader};
 pub use preview::{preview_scene, SCENES as PREVIEW_SCENES};
 
 use kubuno_mobile_account::{platform_store, spawn, ApiClient, ApiError, ErrorClass, Session};
@@ -223,6 +225,8 @@ struct Compose {
     show_cc: bool,
     /// The draft this message was written from (saved on the server), if any.
     draft_id: Option<String>,
+    /// The files added to the message (read when it is sent).
+    files: Vec<attach::PickedFile>,
     /// The line under the fields (what is missing, the send in progress, why it failed), and whether it is an error.
     notice: String,
     notice_is_error: bool,
@@ -244,6 +248,7 @@ impl Compose {
             reply_to_id: None,
             show_cc: false,
             draft_id: None,
+            files: Vec::new(),
             notice: String::new(),
             notice_is_error: false,
             sending: false,
@@ -302,6 +307,8 @@ struct State {
     /// conversation being read (a reply or a forward quotes the last one).
     accounts: Vec<MailAccount>,
     thread_msgs: Vec<MailMessage>,
+    /// The line under the attachments of the reader (downloading, saved, failed).
+    att_status: String,
     sender_checked: bool,
     sender_loading: bool,
     /// Bumped when the account changes, so a late answer for another account's list is ignored.
@@ -342,6 +349,7 @@ impl State {
             sender: None,
             accounts: Vec::new(),
             thread_msgs: Vec::new(),
+            att_status: String::new(),
             sender_checked: false,
             sender_loading: false,
             sender_gen: 0,
@@ -475,20 +483,6 @@ impl MessageView {
         if body.is_empty() && m.attachments.is_empty() {
             body = "(Message sans contenu)".to_string();
         }
-        if !m.attachments.is_empty() {
-            if !body.is_empty() {
-                body.push_str("\n\n");
-            }
-            let lines: Vec<String> = m
-                .attachments
-                .iter()
-                .map(|a| {
-                    let name = text::one_line(&a.name);
-                    format!("Pièce jointe : {} ({})", if name.is_empty() { "sans nom" } else { &name }, text::fmt_size(a.size))
-                })
-                .collect();
-            body.push_str(&lines.join("\n"));
-        }
         MessageView {
             sender: text::display_name(&m.from_name, &m.from_email),
             address: if has_name { text::one_line(&m.from_email) } else { String::new() },
@@ -499,6 +493,95 @@ impl MessageView {
             body,
         }
     }
+}
+
+/// The attachments of the messages the reader shows, flat: `(message id, index in the message, attachment)`.
+fn attachment_targets(s: &State) -> Vec<(String, usize, &net::Attachment)> {
+    let hidden = s.thread_msgs.len().saturating_sub(MAX_MESSAGES);
+    s.thread_msgs[hidden..].iter().flat_map(|m| m.attachments.iter().enumerate().map(move |(i, a)| (m.id.clone(), i, a))).collect()
+}
+
+/// The reader's attachment rows: the file's name and its size and type.
+fn attachment_rows(s: &State) -> Vec<Scope> {
+    attachment_targets(s)
+        .into_iter()
+        .map(|(_, _, a)| {
+            let name = text::one_line(&a.name);
+            let info = [text::fmt_size(a.size), text::one_line(&a.mime)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ");
+            Scope::new().set("att_name", if name.is_empty() { "sans nom".to_string() } else { name }).set("att_info", info)
+        })
+        .collect()
+}
+
+/// A tap on an attachment of the reader: it is downloaded, then handed to the shell's saver.
+fn open_attachment(item: Option<usize>) {
+    let Some(item) = item else { return };
+    let Some(api) = api() else { return };
+    let Some((id, index, name, mime)) = STATE.with(|s| {
+        let s = s.borrow();
+        attachment_targets(&s).get(item).map(|(id, i, a)| (id.clone(), *i, text::one_line(&a.name), a.mime.clone()))
+    }) else {
+        return;
+    };
+    let name = if name.is_empty() { "piece-jointe".to_string() } else { name };
+    STATE.with(|s| s.borrow_mut().att_status = format!("Téléchargement de « {name} »…"));
+    publish();
+    spawn(async move {
+        let result = net::download_attachment(&api, &id, index).await;
+        post_ui(move || {
+            let line = match result {
+                Ok(bytes) => attach::save(&name, &mime, &bytes),
+                Err(e) => match e.class() {
+                    ErrorClass::Transient => "Pas de connexion : la pièce jointe n'a pas été téléchargée.".to_string(),
+                    _ => "Impossible de télécharger la pièce jointe.".to_string(),
+                },
+            };
+            STATE.with(|s| s.borrow_mut().att_status = line);
+            publish();
+        });
+    });
+}
+
+/// The "Joindre un fichier" button: the shell's picker opens, and calls [`add_attachments`] with the files.
+fn pick_file() {
+    if !attach::open_picker() {
+        set_notice("Le choix de fichiers n'est pas encore disponible dans cette version.", true);
+    }
+}
+
+/// The files the user picked, to attach to the message being written (called by the shell, on the UI thread). A file is
+/// left out, and the notice says so, when the message would exceed the count or the weight the module accepts.
+pub fn add_attachments(files: Vec<PickedFile>) {
+    let mut refused = String::new();
+    STATE.with(|s| {
+        let c = &mut s.borrow_mut().compose;
+        for f in files {
+            let total: u64 = c.files.iter().map(|x| x.size).sum();
+            if c.files.len() >= attach::MAX_FILES {
+                refused = format!("Pas plus de {} fichiers par message.", attach::MAX_FILES);
+            } else if total + f.size > attach::MAX_TOTAL_BYTES {
+                refused = format!("« {} » dépasse la taille maximale des pièces jointes ({} Mo).", text::one_line(&f.name), attach::MAX_TOTAL_BYTES / 1_048_576);
+            } else {
+                c.files.push(f);
+            }
+        }
+    });
+    if refused.is_empty() {
+        publish();
+    } else {
+        set_notice(&refused, true);
+    }
+}
+
+/// The cross of an attached file: it leaves the message.
+fn remove_file(item: Option<usize>) {
+    STATE.with(|s| {
+        let c = &mut s.borrow_mut().compose;
+        if let Some(i) = item.filter(|i| *i < c.files.len()) {
+            c.files.remove(i);
+        }
+    });
+    publish();
 }
 
 /// The messages the reader shows (the newest [`MAX_MESSAGES`]) and how many older ones are left out.
@@ -640,6 +723,12 @@ fn build_scope(s: &State, clock: Clock) -> Scope {
         .set("thread_unflagged", flag(s.open.as_ref().is_some_and(|t| !t.is_starred)))
         .set("thread_has_status", flag(!thread_status.is_empty()))
         .set("thread_status", thread_status)
+        .set("has_att_status", flag(!s.att_status.is_empty()))
+        .set("att_status", s.att_status.clone())
+        .set("has_attachments_list", flag(!attachment_rows(s).is_empty()))
+        .list("attachments", attachment_rows(s))
+        .set("compose_has_files", flag(!s.compose.files.is_empty()))
+        .list("compose_files", s.compose.files.iter().map(|f| Scope::new().set("file_name", f.name.clone()).set("file_size", text::fmt_size(i64::try_from(f.size).unwrap_or(i64::MAX)))).collect::<Vec<_>>())
         .list("messages", messages)
         // The bottom bar, the folder menu and the labels.
         .scope_nav(s)
@@ -748,6 +837,9 @@ fn on_event(ev: &TapEvent) {
         "replyall_thread" => start_reply(Kind::ReplyAll),
         "forward_thread" => start_reply(Kind::Forward),
         "toggle_cc" => toggle_cc(),
+        "open_attachment" => open_attachment(ev.item),
+        "pick_file" => pick_file(),
+        "remove_file" => remove_file(ev.item),
         "drop_quote" => drop_quote(),
         "cycle_sender" => cycle_sender(),
         "close_compose" => close_compose(),
@@ -990,6 +1082,7 @@ fn fetch_thread(id: String) {
         let mut s = s.borrow_mut();
         s.reader = Reader::Loading;
         s.thread_msgs.clear();
+        s.att_status.clear();
         s.reader_gen = s.reader_gen.wrapping_add(1);
         s.reader_gen
     });
@@ -1127,7 +1220,13 @@ fn typed_draft() -> Draft {
 fn compose_context() -> compose::Context {
     STATE.with(|s| {
         let c = &s.borrow().compose;
-        compose::Context { reply_to_id: c.reply_to_id.clone(), quote_html: c.quote_html.clone(), forward: c.kind == Kind::Forward, draft_id: c.draft_id.clone() }
+        compose::Context {
+            reply_to_id: c.reply_to_id.clone(),
+            quote_html: c.quote_html.clone(),
+            forward: c.kind == Kind::Forward,
+            draft_id: c.draft_id.clone(),
+            files: c.files.iter().map(|f| (f.name.clone(), f.size)).collect(),
+        }
     })
 }
 
@@ -1367,11 +1466,31 @@ fn send_mail() {
         key
     });
     log::info!("KUBUNO: sending a message to {} recipient(s)", mail.to.len());
+    let files = STATE.with(|s| s.borrow().compose.files.clone());
     publish();
     spawn(async move {
-        let result = net::send_mail(&api, &mail, &key).await;
+        let mut mail = mail;
+        let result = match load_files(&files) {
+            Ok(list) => {
+                mail.attachments = list;
+                net::send_mail(&api, &mail, &key).await
+            }
+            Err(why) => Err(ApiError::InvalidRequest(why)),
+        };
         post_ui(move || finish_send(key, result));
     });
+}
+
+/// The content of the attached files, as the send carries it.
+fn load_files(files: &[attach::PickedFile]) -> Result<Vec<net::OutAttachment>, String> {
+    files
+        .iter()
+        .map(|f| {
+            let bytes = attach::read_all(f).map_err(|e| format!("Lecture de « {} » impossible : {e}", f.name))?;
+            let mime = if f.mime.trim().is_empty() { "application/octet-stream".to_string() } else { f.mime.clone() };
+            Ok(net::OutAttachment { filename: f.name.clone(), mime, content: attach::base64(&bytes) })
+        })
+        .collect()
 }
 
 /// The line that says why a send failed, in the app's language.
@@ -1381,6 +1500,7 @@ fn send_failure_text(e: &ApiError) -> String {
         ApiError::Http { status: 422, message: Some(m), .. } if !text::one_line(m).is_empty() => {
             text::truncate_chars(&text::one_line(m), 200)
         }
+        ApiError::InvalidRequest(why) if !why.is_empty() => text::truncate_chars(&text::one_line(why), 200),
         ApiError::Http { status: 409, .. } => "Cet envoi est déjà en cours. Touchez Envoyer dans un instant.".to_string(),
         ApiError::Network { maybe_sent: true, .. } => {
             "La connexion a été interrompue : le message est peut-être parti. Touchez Envoyer pour réessayer, il ne sera pas envoyé deux fois.".to_string()
@@ -1794,7 +1914,7 @@ mod tests {
         assert_eq!(rows[0].text("recipients"), Some("À : Camille, bob@x.org"));
         assert_eq!(
             rows[0].text("body"),
-            Some("Bonjour Camille,\n\nPeux-tu relire le rapport ?\n\nPièce jointe : Rapport_T3.pdf (2,4 Mo)")
+            Some("Bonjour Camille,\n\nPeux-tu relire le rapport ?")
         );
         assert_eq!(rows[1].text("sender"), Some("camille@kubuno.test"), "no name: the address is the name");
         assert_eq!(rows[1].text("address"), Some(""));
@@ -1818,7 +1938,7 @@ mod tests {
         assert_eq!(MessageView::from_message(&m).recipients, "Cc : cc@x.org");
         m.body_text = Some("Texte".into());
         m.attachments = vec![Attachment { name: " ".into(), mime: String::new(), size: 0 }];
-        assert_eq!(MessageView::from_message(&m).body, "Texte\n\nPièce jointe : sans nom (0 o)");
+        assert_eq!(MessageView::from_message(&m).body, "Texte", "the attachments are their own list");
     }
 
     #[test]
@@ -2072,6 +2192,7 @@ mod tests {
             p if p.starts_with("/api/v1/mail/threads/") && p.ends_with("/read") => (200, r#"{"unread_count":1}"#.to_string()),
             p if p.starts_with("/api/v1/mail/threads/") && (p.ends_with("/move") || p.contains("/labels/")) => (200, r#"{"message":"ok"}"#.to_string()),
             p if p.starts_with("/api/v1/mail/threads/") && p.matches('/').count() == 5 && p != "/api/v1/mail/threads/t1" && !p.ends_with("/nope") => (200, r#"{"message":"Thread supprimé"}"#.to_string()),
+            p if p.contains("/attachments/") => (200, "PDFDATA".to_string()),
             "/api/v1/mail/accounts" => (200, accounts_json()),
             "/api/v1/mail/labels" => (
                 200,
@@ -2799,8 +2920,8 @@ mod tests {
         let _ui = testing::ui_lock();
         // The conditionals are Visible flags: the only Repeaters are the lists themselves.
         assert_eq!(INBOX.matches("<Repeater").count(), 1);
-        assert_eq!(THREAD.matches("<Repeater").count(), 1);
-        assert_eq!(COMPOSE.matches("<Repeater").count(), 0);
+        assert_eq!(THREAD.matches("<Repeater").count(), 2);
+        assert_eq!(COMPOSE.matches("<Repeater").count(), 1);
         // The real star and paperclip, and the unread styling: a pair of labels each for the sender and the subject, one
         // bold for an unread conversation and one regular for a read one, plus the bound colours.
         for binding in [r#"Visible="{Bind flagged}""#, r#"Visible="{Bind has_attachments}""#, r#"BackColor="{Bind row_bg}""#, r#"BackColor="{Bind avatar_bg}""#, r#"ForeColor="{Bind date_color}""#] {
@@ -3472,6 +3593,85 @@ mod tests {
         assert_eq!(body["cc_addresses"][0]["email"], "lea@x.org");
         assert_eq!(body["bcc_addresses"][0]["email"], "bob@y.org");
         assert_eq!(input_value(FIELD_CC).as_deref(), Some(""), "the fields are emptied after the send");
+    }
+
+    // ── Attachments ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+    static SAVED: std::sync::Mutex<Vec<(String, String, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+    fn fake_save(name: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
+        SAVED.lock().map_err(|e| e.to_string())?.push((name.into(), mime.into(), bytes.to_vec()));
+        Ok("Téléchargements".into())
+    }
+
+    fn picked(name: &str, data: &'static [u8]) -> PickedFile {
+        PickedFile {
+            name: name.into(),
+            mime: "text/plain".into(),
+            size: data.len() as u64,
+            read: std::sync::Arc::new(move |off, len| Ok(data.get(off as usize..).map(|r| r[..r.len().min(len)].to_vec()).unwrap_or_default())),
+        }
+    }
+
+    #[test]
+    fn a_tapped_attachment_is_downloaded_and_handed_to_the_saver() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        reading_a_message(&mock.base);
+        STATE.with(|s| s.borrow_mut().thread_msgs[0].attachments = vec![Attachment { name: "plan.pdf".into(), mime: "application/pdf".into(), size: 2_516_582 }]);
+        publish();
+        let scope = state_scope();
+        let rows = scope.items("attachments").expect("attachments");
+        assert_eq!((rows[0].text("att_name"), rows[0].text("att_info")), (Some("plan.pdf"), Some("2,4 Mo · application/pdf")));
+        assert_eq!(scope.text("has_attachments_list"), Some("1"));
+        SAVED.lock().map(|mut v| v.clear()).ok();
+        set_save_hook(fake_save);
+        let mut ev = named("open_attachment", "attachment_row");
+        ev.item = Some(0);
+        on_event(&ev);
+        testing::wait_until(|| state_scope().text("att_status") == Some("Enregistré : Téléchargements"));
+        assert!(mock.seen().iter().any(|r| r.target.contains("/messages/m7/attachments/0")), "{:?}", mock.seen().iter().map(|r| r.target.clone()).collect::<Vec<_>>());
+        assert_eq!(SAVED.lock().map(|v| v.len()).unwrap_or(0), 1);
+    }
+
+    #[test]
+    fn attached_files_are_listed_removed_limited_and_sent_as_base64() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        composing(&mock.base);
+        type_message("zoe@kubuno.test", "Sujet", "Corps");
+        add_attachments(vec![picked("a.txt", b"foobar"), picked("b.txt", b"fo")]);
+        let scope = state_scope();
+        assert_eq!(scope.text("compose_has_files"), Some("1"));
+        assert_eq!(scope.items("compose_files").map(<[_]>::len), Some(2));
+        let mut ev = named("remove_file", "remove_file_button");
+        ev.item = Some(1);
+        on_event(&ev);
+        assert_eq!(state_scope().items("compose_files").map(<[_]>::len), Some(1));
+        // Too many files, then too heavy a one: refused with a line.
+        for i in 0..attach::MAX_FILES {
+            add_attachments(vec![picked(&format!("f{i}"), b"x")]);
+        }
+        assert_eq!(notice(), format!("Pas plus de {} fichiers par message.", attach::MAX_FILES));
+        STATE.with(|s| s.borrow_mut().compose.files.truncate(1));
+        let mut big = picked("gros.bin", b"x");
+        big.size = attach::MAX_TOTAL_BYTES;
+        add_attachments(vec![big]);
+        assert!(notice().contains("taille maximale"), "{}", notice());
+        on_event(&tap("send_mail"));
+        testing::wait_until(|| screen() == Screen::Inbox);
+        let body = sends(&mock)[0].json();
+        assert_eq!(body["attachments"][0], serde_json::json!({ "filename": "a.txt", "mime": "text/plain", "content": "Zm9vYmFy" }));
+        assert!(STATE.with(|s| s.borrow().compose.files.is_empty()), "the files leave with the message");
+    }
+
+    #[test]
+    fn picking_without_a_shell_picker_says_so() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        composing(&mock.base);
+        on_event(&tap("pick_file"));
+        assert!(notice().contains("pas encore disponible"));
     }
 
     /// An ISO-8601 UTC timestamp for an epoch second (for the sample data of the PNG test).

@@ -80,6 +80,20 @@
         <Separator/>
       </Repeater>
 
+      <!-- The files attached to the messages above: a tap downloads one and hands it to the device's saver -->
+      <Stack Visible="{Bind has_attachments_list}" Gap="0" Padding="8, 8, 8, 8">
+        <Repeater Items="attachments">
+          <Stack x:Name="attachment_row" OnClick="open_attachment" Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="8, 10, 8, 10">
+            <Icon Name="Paperclip" Size="20" ForeColor="#5F6368"/>
+            <Stack Stack.Fill="true" Gap="2">
+              <Label Text="{Bind att_name}" Role="Body" FontWeight="SemiBold" ForeColor="#1A73E8" Overflow="Ellipsis"/>
+              <Label Text="{Bind att_info}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+            </Stack>
+          </Stack>
+        </Repeater>
+        <Label Visible="{Bind has_att_status}" Text="{Bind att_status}" Role="Meta" ForeColor="#5F6368" Overflow="Wrap" Padding="8, 4, 8, 4"/>
+      </Stack>
+
     </Stack>
   </ScrollArea>
 

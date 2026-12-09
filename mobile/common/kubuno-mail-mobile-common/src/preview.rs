@@ -133,7 +133,8 @@ pub fn preview_scene(index: usize) -> Option<usize> {
             );
             first.attachments = vec![Attachment { name: "Rapport_T3_2026.pdf".into(), mime: "application/pdf".into(), size: 2_516_582 }];
             let second = sample_message("m2", "Camille Martin", "camille@kubuno.com", "Merci Alice ! Je regarde ça cet après-midi.", 3600);
-            s.reader = reader_from(&[first, second]);
+            s.reader = reader_from(&[first.clone(), second.clone()]);
+            s.thread_msgs = vec![first, second];
             s.sheet_back = Screen::Thread;
             match name {
                 "thread-menu" => {
@@ -166,6 +167,12 @@ pub fn preview_scene(index: usize) -> Option<usize> {
         }
         "compose" => {
             s.screen = Screen::Compose;
+            s.compose.files = vec![crate::PickedFile {
+                name: "Commentaires_rapport.docx".into(),
+                mime: String::new(),
+                size: 48_200,
+                read: std::sync::Arc::new(|_, _| Ok(Vec::new())),
+            }];
             s.compose.kind = crate::reply::Kind::Reply;
             s.compose.quote_text = "Le 9 déc., 08:52, Alice Nguyen <alice.nguyen@kubuno.com> a écrit :
 > Bonjour, pouvez-vous relire le rapport avant jeudi ?".to_string();

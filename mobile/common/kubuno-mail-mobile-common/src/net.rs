@@ -219,6 +219,16 @@ pub struct OutgoingMail {
     pub reply_to_id: Option<String>,
     /// The draft this message was written from: the server removes it once the message is sent.
     pub draft_id: Option<String>,
+    /// The files added to the message, their content already read.
+    pub attachments: Vec<OutAttachment>,
+}
+
+/// A file attached to an outgoing message: the module reads its content as base64.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutAttachment {
+    pub filename: String,
+    pub mime: String,
+    pub content: String,
 }
 
 // ── Calls ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -379,6 +389,15 @@ pub async fn get_thread(api: &ApiClient, id: &str) -> Result<ThreadDetail, ApiEr
     api.send(ApiRequest::get(format!("{THREADS}/{id}"))).await?.json()
 }
 
+/// The content of attachment `index` of message `id` (`GET /messages/{id}/attachments/{index}`).
+pub async fn download_attachment(api: &ApiClient, id: &str, index: usize) -> Result<Vec<u8>, ApiError> {
+    if !is_safe_id(id) {
+        return Err(ApiError::InvalidRequest("not a message id".to_string()));
+    }
+    let req = ApiRequest::get(format!("/api/v1/mail/messages/{id}/attachments/{index}")).timeout(std::time::Duration::from_secs(120));
+    Ok(api.send(req).await?.body)
+}
+
 /// The user's mail accounts (`GET /accounts`).
 pub async fn list_accounts(api: &ApiClient) -> Result<Vec<MailAccount>, ApiError> {
     let list: AccountList = api.send(ApiRequest::get(ACCOUNTS)).await?.json()?;
@@ -443,6 +462,10 @@ fn send_body(mail: &OutgoingMail) -> Value {
         }
         if let Some(id) = mail.draft_id.as_deref().filter(|id| is_safe_id(id)) {
             map.insert("draft_id".to_string(), json!(id));
+        }
+        if !mail.attachments.is_empty() {
+            let files: Vec<Value> = mail.attachments.iter().map(|a| json!({ "filename": a.filename, "mime": a.mime, "content": a.content })).collect();
+            map.insert("attachments".to_string(), Value::Array(files));
         }
     }
     body

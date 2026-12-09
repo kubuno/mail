@@ -33,6 +33,8 @@ pub struct Context {
     pub quote_html: String,
     pub forward: bool,
     pub draft_id: Option<String>,
+    /// The name and size of each attached file: a different set is a different message (a send's idempotency key).
+    pub files: Vec<(String, u64)>,
 }
 
 
@@ -153,6 +155,7 @@ pub fn build(draft: &Draft, account_id: &str, ctx: &Context) -> Result<OutgoingM
         quote_html: ctx.quote_html.clone(),
         reply_to_id: ctx.reply_to_id.clone(),
         draft_id: ctx.draft_id.clone(),
+        attachments: Vec::new(),
     })
 }
 
@@ -240,7 +243,7 @@ mod tests {
     #[test]
     fn cc_bcc_the_quote_and_the_answered_message_ride_along() {
         let draft = Draft { to: "zoe@kubuno.test".into(), cc: "lea@x.org; Bob <bob@y.org>".into(), bcc: "  ".into(), subject: "Re: Plan".into(), body: "Ok".into() };
-        let ctx = Context { reply_to_id: Some("m9".into()), quote_html: "<blockquote>x</blockquote>".into(), forward: false, draft_id: Some("d1".into()) };
+        let ctx = Context { reply_to_id: Some("m9".into()), quote_html: "<blockquote>x</blockquote>".into(), forward: false, draft_id: Some("d1".into()), files: Vec::new() };
         let mail = build(&draft, "acc", &ctx).unwrap();
         assert_eq!(emails(&mail.cc), ["lea@x.org", "bob@y.org"]);
         assert!(mail.bcc.is_empty(), "a blank Bcc is no Bcc");

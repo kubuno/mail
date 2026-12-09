@@ -54,6 +54,21 @@
       <Label Visible="{Bind compose_has_status}" Text="{Bind compose_status}" Role="Body" FontWeight="SemiBold"
              ForeColor="{Bind compose_status_color}" Overflow="Wrap"/>
 
+      <!-- The files attached to the message (the cross removes one); the button opens the device's file picker -->
+      <Stack Visible="{Bind compose_has_files}" Gap="4">
+        <Repeater Items="compose_files">
+          <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8" BackColor="#F1F3F4" CornerRadius="8" Padding="12, 6, 4, 6">
+            <Icon Name="Paperclip" Size="18" ForeColor="#5F6368"/>
+            <Label Stack.Fill="true" Text="{Bind file_name}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+            <Label Text="{Bind file_size}" Role="Meta" ForeColor="#5F6368"/>
+            <IconButton x:Name="remove_file_button" OnClick="remove_file" Icon="X" Diameter="32" IconSize="18" IconColor="#5F6368"/>
+          </Stack>
+        </Repeater>
+      </Stack>
+      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8">
+        <Button x:Name="pick_file_button" Text="Joindre un fichier" Variant="Secondary" Size="Sm" OnClick="pick_file"/>
+      </Stack>
+
       <!-- The message answered or forwarded, quoted under the fields (it is added to the message when sent; the cross drops it) -->
       <Stack Visible="{Bind compose_has_quote}" BackColor="#F8F9FA" CornerRadius="8" Padding="12, 10, 12, 10" Gap="6">
         <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8">
