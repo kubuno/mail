@@ -41,7 +41,7 @@
     <Stack Visible="{Bind bar_normal}" Direction="LeftToRight" CrossAlign="Center" Gap="2" Height="56" Padding="6, 0, 10, 0" BackColor="#FFFFFF">
       <IconButton x:Name="menu_button" OnClick="open_menu" Icon="Menu" Diameter="40" IconSize="22" IconColor="#5F6368"/>
       <Label Stack.Fill="true" Text="{Bind title}" Role="Subtitle" FontWeight="SemiBold" ForeColor="#202124" Overflow="Ellipsis" Padding="6, 0, 0, 0"/>
-      <IconButton Icon="Search" Diameter="40" IconSize="20" IconColor="#5F6368"/>
+      <IconButton x:Name="search_button" OnClick="open_search" Icon="Search" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="select_button" Visible="{Bind can_select}" OnClick="select_mode" Icon="CircleCheck" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="refresh_button" OnClick="refresh" Icon="RefreshCw" Diameter="40" IconSize="20" IconColor="#5F6368"/>
       <IconButton x:Name="settings_button" OnClick="open_account" Icon="Settings" Diameter="40" IconSize="20" IconColor="#5F6368"/>

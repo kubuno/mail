@@ -23,6 +23,7 @@ mod folders;
 mod net;
 mod preview;
 mod reply;
+mod search;
 mod selection;
 mod text;
 #[cfg(test)]
@@ -65,6 +66,7 @@ pub const LABELS: &str = include_str!("views/labels.kbview");
 
 /// Where each wired screen sits in [`VIEWS`].
 const IDX_INBOX: usize = 0;
+const IDX_SEARCH: usize = 2;
 const IDX_COMPOSE: usize = 1;
 const IDX_SETTINGS: usize = 3;
 const IDX_THREAD: usize = 4;
@@ -158,6 +160,8 @@ enum Screen {
     Account,
     /// The folders and labels.
     Menu,
+    /// The search field and its results.
+    Search,
     /// The confirmation of a delete.
     Confirm,
     /// The sheets over the reader or the list: more actions, move to, labels.
@@ -312,6 +316,7 @@ struct State {
     thread_msgs: Vec<MailMessage>,
     /// The line under the attachments of the reader (downloading, saved, failed).
     att_status: String,
+    search: search::Search,
     sender_checked: bool,
     sender_loading: bool,
     /// Bumped when the account changes, so a late answer for another account's list is ignored.
@@ -353,6 +358,7 @@ impl State {
             accounts: Vec::new(),
             thread_msgs: Vec::new(),
             att_status: String::new(),
+            search: search::Search::new(),
             sender_checked: false,
             sender_loading: false,
             sender_gen: 0,
@@ -676,6 +682,10 @@ impl NavScope for Scope {
 
 /// The data the screens bind to, built from the state (pure, so it is unit-tested).
 fn build_scope(s: &State, clock: Clock) -> Scope {
+    search::scope(s, clock, build_base(s, clock))
+}
+
+fn build_base(s: &State, clock: Clock) -> Scope {
     let (thread_status, messages) = match &s.reader {
         Reader::Loading => ("Chargement…".to_string(), Vec::new()),
         Reader::Failed => ("Impossible d'ouvrir la conversation. Touchez pour réessayer.".to_string(), Vec::new()),
@@ -781,6 +791,7 @@ fn view_index() -> usize {
         Screen::Compose => IDX_COMPOSE,
         Screen::Account => IDX_SETTINGS,
         Screen::Menu => IDX_MENU,
+        Screen::Search => IDX_SEARCH,
         Screen::Confirm => IDX_CONFIRM,
         Screen::ThreadMenu => IDX_THREAD_MENU,
         Screen::MoveSheet => IDX_MOVE,
@@ -843,6 +854,10 @@ fn on_event(ev: &TapEvent) {
         "replyall_thread" => start_reply(Kind::ReplyAll),
         "forward_thread" => start_reply(Kind::Forward),
         "toggle_cc" => toggle_cc(),
+        "open_search" => search::open(),
+        "close_search" => search::close(),
+        "search_submit" => search::submit(),
+        "open_result" => search::open_result(ev.item),
         "open_attachment" => open_attachment(ev.item),
         "pick_file" => pick_file(),
         "remove_file" => remove_file(ev.item),
@@ -1067,7 +1082,13 @@ fn open_thread(item: Option<usize>) {
         return resume_draft(item);
     }
     let thread: Option<ThreadSummary> = STATE.with(|s| item.and_then(|i| s.borrow().threads.get(i).cloned()));
-    let Some(thread) = thread else { return };
+    if let Some(thread) = thread {
+        open_summary(thread);
+    }
+}
+
+/// Open the reader on `thread` (a row of the list or of the search results).
+fn open_summary(thread: ThreadSummary) {
     log::info!("KUBUNO: conversation opened ({} messages)", thread.message_count);
     let id = thread.id.clone();
     STATE.with(|s| {
@@ -1207,7 +1228,7 @@ fn close_thread() {
         s.open = None;
         s.thread_msgs.clear();
         s.reader = Reader::Loading;
-        s.screen = Screen::Inbox;
+        s.screen = if s.search.open { Screen::Search } else { Screen::Inbox };
     });
     publish();
 }
@@ -1697,6 +1718,7 @@ fn begin_sign_in() {
         s.sender = None;
         s.accounts.clear();
         s.thread_msgs.clear();
+        s.search = search::Search::new();
         s.sender_checked = false;
         s.sender_loading = false;
         s.sender_gen = s.sender_gen.wrapping_add(1);
@@ -3025,6 +3047,7 @@ mod tests {
         assert_eq!(INBOX.matches("<Repeater").count(), 1);
         assert_eq!(THREAD.matches("<Repeater").count(), 2);
         assert_eq!(COMPOSE.matches("<Repeater").count(), 1);
+        assert_eq!(SEARCH.matches("<Repeater").count(), 1);
         // The real star and paperclip, and the unread styling: a pair of labels each for the sender and the subject, one
         // bold for an unread conversation and one regular for a read one, plus the bound colours.
         for binding in [r#"Visible="{Bind flagged}""#, r#"Visible="{Bind has_attachments}""#, r#"BackColor="{Bind row_bg}""#, r#"BackColor="{Bind avatar_bg}""#, r#"ForeColor="{Bind date_color}""#] {
@@ -3696,6 +3719,57 @@ mod tests {
         assert_eq!(body["cc_addresses"][0]["email"], "lea@x.org");
         assert_eq!(body["bcc_addresses"][0]["email"], "bob@y.org");
         assert_eq!(input_value(FIELD_CC).as_deref(), Some(""), "the fields are emptied after the send");
+    }
+
+    // ── Search ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_search_asks_every_folder_lists_the_results_and_the_reader_comes_back_to_them() {
+        let _ui = testing::ui_lock();
+        let mock = mail_server();
+        inbox_on(&mock.base);
+        on_event(&tap("open_search"));
+        assert_eq!(view_index(), IDX_SEARCH);
+        assert_eq!(input_focused().as_deref(), Some(search::FIELD));
+        on_event(&tap("search_submit"));
+        assert!(mock.seen().iter().all(|r| !r.target.contains("search=")), "an empty query asks nothing");
+        input_set_value(search::FIELD, "  from:alice rapport ");
+        on_event(&tap("search_submit"));
+        testing::wait_until(|| STATE.with(|s| s.borrow().search.rows.len() == 2));
+        let asked: Vec<String> = mock.seen().iter().map(|r| r.target.clone()).filter(|t| t.contains("search=")).collect();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("folder=all") && asked[0].contains("from") && asked[0].contains("rapport") && !asked[0].contains("%20%20"), "{}", asked[0]);
+        let rows = state_scope().items("results").map(<[_]>::len);
+        assert_eq!(rows, Some(2));
+        let mut ev = named("open_result", "result_row");
+        ev.item = Some(1);
+        on_event(&ev);
+        assert_eq!(screen(), Screen::Thread);
+        assert_eq!(STATE.with(|s| s.borrow().open.as_ref().map(|t| t.id.clone())).as_deref(), Some("t2"));
+        on_event(&tap("close_thread"));
+        assert_eq!(screen(), Screen::Search, "back to the results, not the inbox");
+        on_event(&tap("close_search"));
+        assert_eq!(screen(), Screen::Inbox);
+        assert!(STATE.with(|s| s.borrow().search.rows.is_empty()));
+        assert_eq!(input_value(search::FIELD).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_search_without_results_or_with_a_late_answer_says_so() {
+        let _ui = testing::ui_lock();
+        inbox(1);
+        STATE.with(|s| s.borrow_mut().screen = Screen::Search);
+        let gen = STATE.with(|s| s.borrow().search.gen);
+        STATE.with(|s| s.borrow_mut().search.query = "zzz".into());
+        search_finish_for_tests(gen, Ok(ThreadPage::default()));
+        assert_eq!(state_scope().text("search_status"), Some("Aucun résultat pour « zzz »."));
+        STATE.with(|s| s.borrow_mut().search.rows = vec![ThreadSummary::default()]);
+        search_finish_for_tests(gen.wrapping_sub(1), Ok(ThreadPage::default()));
+        assert_eq!(STATE.with(|s| s.borrow().search.rows.len()), 1, "an older search's answer is dropped");
+    }
+
+    fn search_finish_for_tests(gen: u64, result: Result<ThreadPage, ApiError>) {
+        search::finish_for_tests(gen, result);
     }
 
     // ── Drafts ────────────────────────────────────────────────────────────────────────────────────────────────────────

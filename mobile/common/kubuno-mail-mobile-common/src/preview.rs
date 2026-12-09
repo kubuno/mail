@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// The scenes, in the order the PNG files are numbered.
-pub const SCENES: &[&str] = &["inbox", "inbox-selected", "thread", "menu", "thread-menu", "move", "labels", "confirm", "compose", "drafts", "settings"];
+pub const SCENES: &[&str] = &["inbox", "inbox-selected", "thread", "menu", "thread-menu", "move", "labels", "confirm", "compose", "drafts", "search", "settings"];
 
 /// An ISO-8601 UTC timestamp for an epoch second.
 fn iso(epoch: i64) -> String {
@@ -186,6 +186,13 @@ pub fn preview_scene(index: usize) -> Option<usize> {
             s.has_more = false;
             s.cursor = None;
             IDX_INBOX
+        }
+        "search" => {
+            s.screen = Screen::Search;
+            s.search.query = "rapport".to_string();
+            s.search.rows = s.threads.iter().take(3).cloned().collect();
+            input_set_value(crate::search::FIELD, "rapport");
+            crate::IDX_SEARCH
         }
         "menu" => {
             s.screen = Screen::Menu;

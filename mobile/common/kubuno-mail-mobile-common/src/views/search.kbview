@@ -1,47 +1,41 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Mail · Search - converted from SearchScreen.kt. A search header (back + field) and a results list (SearchRow:
-  avatar + sender + subject + snippet). Shared vocabulary, light theme, logical px. Root is a Panel.
+  Mail · Search - converted from SearchScreen.kt. A search header (back + field) and the results list (avatar + sender +
+  subject + snippet). One page of results from every folder; the server's operators work (from:, to:, has:attachment).
+  Shared vocabulary, light theme, logical px. Root is a Panel.
+
+  Data: search_has_status + search_status (the "Recherche…" / "Aucun résultat" line) and the "results" list (each: initials,
+  avatar_bg, sender, subject, snippet - the same row as the inbox's). The field is search_query.
+  Handlers: close_search, search_submit (Enter on the field), open_result (a tap on a result).
 -->
 <Panel xmlns="https://kubuno.com/views" xmlns:x="https://kubuno.com/views/x"
        Layout="Dock" BackColor="#FFFFFF">
 
   <Stack Dock="Top">
     <Stack Direction="LeftToRight" CrossAlign="Center" Gap="8" Height="56" Padding="8, 0, 12, 0" BackColor="#FFFFFF">
-      <IconButton Icon="ArrowLeft" Diameter="40" IconSize="22" IconColor="#5F6368"/>
-      <SearchField Stack.Fill="true" Placeholder="Rechercher dans les messages" Text="rapport"/>
+      <IconButton x:Name="close_search_button" OnClick="close_search" Icon="ArrowLeft" Diameter="40" IconSize="22" IconColor="#5F6368"/>
+      <SearchField x:Name="search_query" OnSearch="search_submit" Stack.Fill="true" Placeholder="Rechercher dans les messages"/>
     </Stack>
     <Separator/>
   </Stack>
 
   <ScrollArea Dock="Fill">
     <Stack Gap="0" Padding="0, 4, 0, 24">
-      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10">
-        <Avatar DisplayName="Alice Nguyen" AvatarSize="40"/>
-        <Stack Stack.Fill="true" Gap="2">
-          <Label Text="Alice Nguyen" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="Rapport trimestriel à valider" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="peux-tu relire le rapport avant la réunion…" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+      <Label Visible="{Bind search_has_status}" Text="{Bind search_status}" Role="Body" ForeColor="#5F6368" Overflow="Wrap"
+             TextAlign="TopCenter" Padding="16, 24, 16, 8"/>
+      <Repeater Items="results">
+        <Stack x:Name="result_row" OnClick="open_result" Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10">
+          <Stack CrossAlign="Center" Justify="Center" BackColor="{Bind avatar_bg}" CornerRadius="9999" Width="40" Height="40">
+            <Label Text="{Bind initials}" Role="Body" FontWeight="SemiBold" ForeColor="#FFFFFF"/>
+          </Stack>
+          <Stack Stack.Fill="true" Gap="2">
+            <Label Text="{Bind sender}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+            <Label Text="{Bind subject}" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
+            <Label Text="{Bind snippet}" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
+          </Stack>
         </Stack>
-      </Stack>
-      <Separator/>
-      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10">
-        <Avatar DisplayName="Service Comptabilité" AvatarSize="40"/>
-        <Stack Stack.Fill="true" Gap="2">
-          <Label Text="Service Comptabilité" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="Rapport de dépenses mensuel" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="veuillez trouver ci-joint le rapport des frais…" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
-        </Stack>
-      </Stack>
-      <Separator/>
-      <Stack Direction="LeftToRight" CrossAlign="Center" Gap="12" Padding="16, 10, 16, 10">
-        <Avatar DisplayName="Marc Dupont" AvatarSize="40"/>
-        <Stack Stack.Fill="true" Gap="2">
-          <Label Text="Marc Dupont" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="Rapport d'activité 2025" Role="Body" ForeColor="#202124" Overflow="Ellipsis"/>
-          <Label Text="comme convenu voici le rapport annuel complet…" Role="Meta" ForeColor="#5F6368" Overflow="Ellipsis"/>
-        </Stack>
-      </Stack>
+        <Separator/>
+      </Repeater>
     </Stack>
   </ScrollArea>
 

@@ -17,6 +17,7 @@ number at release time, and CI publishes that section as the GitHub Release note
 - Mobile app: the unit tests of the compose and send screens no longer fail at random when run in parallel (they now take the shared UI lock).
 
 ### Added
+- Mobile: search across every folder (the server operators such as from: and has:attachment work); a result opens in the reader and closing it comes back to the results.
 - Mobile: drafts. What is typed is saved as a draft when leaving the compose screen (updated on the next save, removed by the server once sent); the Drafts list opens a draft to go on writing, and drafts can be selected and deleted.
 - Mobile: attachments. Files of a received message are listed in the reader and saved on the device with a tap; files can be added to a new message (up to 10 files, 20 MB in all) and are sent with it.
 - Mobile: reply, reply to all and forward from the reader, with the quoted message, Cc/Bcc fields, a switch between mail accounts, and the answered message sent as the reply target.
