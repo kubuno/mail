@@ -139,7 +139,8 @@ pub fn build(draft: &Draft, account_id: &str, ctx: &Context) -> Result<OutgoingM
     }
     let body = draft.body.trim().to_string();
     // A forward may carry nothing but the forwarded message.
-    if body.is_empty() && !(ctx.forward && !ctx.quote_html.is_empty()) {
+    let forwards_something = ctx.forward && !ctx.quote_html.is_empty();
+    if body.is_empty() && !forwards_something {
         return Err(DraftError::NoBody);
     }
     if body.chars().count() > MAX_BODY_CHARS {
