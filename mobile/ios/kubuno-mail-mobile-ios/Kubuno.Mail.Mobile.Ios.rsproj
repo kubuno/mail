@@ -1,4 +1,4 @@
-<Project Sdk="Kubuno.Rust.Sdk/1.1.1">
+<Project Sdk="Kubuno.Rust.Sdk/1.1.2">
 
   <!-- Kubuno Mail for iOS: the app's entry point handing it to the shared iOS shell. It belongs to the mobile
        workspace ..\..\Cargo.toml (mobile/). Built and packaged into a .app on a Mac (iOS SDK); on Windows it only

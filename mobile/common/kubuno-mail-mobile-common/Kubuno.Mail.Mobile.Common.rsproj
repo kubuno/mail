@@ -1,4 +1,4 @@
-<Project Sdk="Kubuno.Rust.Sdk/1.1.1">
+<Project Sdk="Kubuno.Rust.Sdk/1.1.2">
 
   <!-- Kubuno Mail for mobile, the app, portable: the .kbview screens (views/). It belongs to the mobile workspace
        ..\..\Cargo.toml (mobile/); it is a portable library, so it builds at package scope. This file is yours: it is

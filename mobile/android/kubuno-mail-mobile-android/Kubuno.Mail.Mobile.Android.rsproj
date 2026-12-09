@@ -1,4 +1,4 @@
-<Project Sdk="Kubuno.Rust.Sdk/1.1.1">
+<Project Sdk="Kubuno.Rust.Sdk/1.1.2">
 
   <!-- Kubuno Mail for Android: the APK's entry point (com.kubuno.mail) handing the app to the shared Android shell. It
        belongs to the mobile workspace ..\..\Cargo.toml (mobile/). It is a cdylib packaged as an APK with cargo-apk;
