@@ -1,7 +1,4 @@
-# Changel- **Mobile app: select several conversations.** A select button in the list's bar puts the list in selection mode: tapping a row ticks it (its avatar turns into a check mark and the row turns pale blue) instead of opening it, and the bar shows the count, a select-all button, and archive, delete (with a confirmation), mark read / unread, and the sheet with star, move, labels and spam, all applied to the ticked conversations.
-- **Mobile app: archive, delete, star, mark unread, spam, move and labels.** The conversation screen now has an action bar: archive, delete (it asks for a confirmation first and puts the conversation in the trash), mark unread, and a sheet with the other actions: star / unstar (the star beside the subject also toggles), move to the inbox, the archive or spam, report as spam, and add or remove your labels. Every action takes effect on screen at once and is undone, with a message, if the server cannot be reached.
-- **Mobile app: every folder, the drafts and your labels.** The bottom bar now switches between the inbox, the starred conversations, the sent messages and the drafts, and the menu button opens the full list of places (inbox, starred, sent, drafts, archive, spam, trash, all messages) with their unread counters, followed by your labels; tapping a place or a label loads its conversations. The title of the list follows the place and an empty place says so. The screens can now be rendered with a populated sample mailbox (`render_views`).
-og
+# Changelog
 
 All notable changes to **kubuno-mail** are documented in this file.
 
@@ -12,11 +9,20 @@ number at release time, and CI publishes that section as the GitHub Release note
 
 ## [Unreleased]
 
+### Changed
+- Mobile: the offline cache moved from the secure store to the app's private cache directory (the OS may clear it); what an earlier version stored is moved over and removed from the secure store. The app now builds on the shared mobile crates `mobile-v0.1.2-alpha` (tiny-skia 0.12).
+
 ### Fixed
 - Mobile app: the Android build now passes `cargo clippy -D warnings` (a false-positive thread-local lint on the Android target is silenced), and the lock file follows the shared mobile crates.
 - Mobile app: the unit tests of the compose and send screens no longer fail at random when run in parallel (they now take the shared UI lock).
 
 ### Added
+- Mobile: attaching files now works through the platform picker (several files at once), saving an attachment goes to the device (Downloads on Android, the Files sheet on iOS), and new mail raises a local notification whose tap opens the conversation. The app runs a sync tick on its own while it is used (at most once a minute); mail that arrives while nobody touches the app is not announced yet (no remote push, no shell timer).
+- Mobile: a long press on a conversation starts the selection with it ticked.
+- Mobile: `mobile/android/build-apk.sh`, the wrapper that builds an APK with the Java glue (file picker, camera, notification taps) from this repository without a core checkout. It takes effect once the app moves to a core mobile tag that contains the glue; the Android crate already carries the manifest entries.
+- **Mobile app: select several conversations.** A select button in the list's bar puts the list in selection mode: tapping a row ticks it (its avatar turns into a check mark and the row turns pale blue) instead of opening it, and the bar shows the count, a select-all button, and archive, delete (with a confirmation), mark read / unread, and the sheet with star, move, labels and spam, all applied to the ticked conversations.
+- **Mobile app: archive, delete, star, mark unread, spam, move and labels.** The conversation screen now has an action bar: archive, delete (it asks for a confirmation first and puts the conversation in the trash), mark unread, and a sheet with the other actions: star / unstar (the star beside the subject also toggles), move to the inbox, the archive or spam, report as spam, and add or remove your labels. Every action takes effect on screen at once and is undone, with a message, if the server cannot be reached.
+- **Mobile app: every folder, the drafts and your labels.** The bottom bar now switches between the inbox, the starred conversations, the sent messages and the drafts, and the menu button opens the full list of places (inbox, starred, sent, drafts, archive, spam, trash, all messages) with their unread counters, followed by your labels; tapping a place or a label loads its conversations. The title of the list follows the place and an empty place says so. The screens can now be rendered with a populated sample mailbox (`render_views`).
 - Mobile: the settings list the mail accounts (hosted mailbox and external accounts).
 - Mobile: offline cache (the inbox and the last opened conversations are kept in the device secure store and shown before the network answers, and a cached conversation stays readable offline), a sync tick for the shell and a new-mail notification hook with a deep link that opens the conversation.
 - Mobile: search across every folder (the server operators such as from: and has:attachment work); a result opens in the reader and closing it comes back to the results.

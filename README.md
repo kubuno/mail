@@ -52,7 +52,8 @@ core (kubuno/core)  ──proxy──►  kubuno-mail (this repo, :3111)
 
 - **Server** - `server/`: Axum + SQLx (PostgreSQL, schema `mail`); migrations in `server/migrations/`.
 - **Web** - `web/`: a React bundle built to `entry.js`, consuming `@kubuno/sdk`, `@kubuno/ui` and `@kubuno/drive` from npm (provided by the host at runtime via the import map).
-- **Mobile** - `mobile/`: the mobile apps (see `mobile/README.md`).
+- **Desktop** - `desktop/`: reserved for the native desktop clients, which Mail does not have yet.
+- **Mobile** - `mobile/`: the Rust mobile app for Android and iOS - one Cargo workspace laid out like the desktop apps of the other modules (`common/` the portable app and its `.kbview` screens, `android/` the APK entry point, `ios/` the iOS entry point); see `mobile/README.md` for what is ported and what is missing.
 
 ## 📥 Install
 
@@ -88,6 +89,17 @@ bash build_kbpkg.sh                         # → dist/mail-<version>-<os>-<arch
 > Shared dependencies come from Kubuno - no `kubuno/core` checkout required:
 > - **Rust** - shared crates via tagged git dependencies on `kubuno/core`.
 > - **Frontend** - `@kubuno/sdk`, `@kubuno/ui`, `@kubuno/drive` from the `@kubuno` npm scope. They are `external` at runtime (the host provides the singletons via its import map); the npm packages supply the build-time type surface.
+
+### Developing in Visual Studio
+
+`Kubuno.Mail.slnx` opens the whole repository in Visual Studio Community: the server (`.rsproj`, built through the Kubuno Rust SDK, with the web bundle as a build dependency), the web bundle and its admin part (`.esproj`), and the mobile app under **Mobile** (`Common`, `Android`, `iOS`). The `.kbview` screens of the mobile app are edited in the Kubuno views designer; build the portable app from the IDE, or from a terminal:
+
+```bash
+cd mobile && cargo test -p kubuno-mail-mobile-common      # the app's tests, any OS
+cd mobile && cargo run -p kubuno-mail-mobile-common --example render_views -- <font.ttf> <out-dir>   # the screens as PNG files
+```
+
+The Android project only compiles for an Android target (it needs the NDK) and the iOS one on a Mac; the APK is built with `mobile/android/build-apk.sh`. The Kubuno Visual Studio extension (Rust project system and views designer) lives in the `vskubuno` repository.
 
 ## 📦 Tech stack
 
