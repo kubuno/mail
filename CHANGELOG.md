@@ -9,6 +9,8 @@ number at release time, and CI publishes that section as the GitHub Release note
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-10
+
 ### Changed
 - Visual Studio web projects (`.esproj`) now reference `Kubuno.Web.Sdk` 1.0.2, the version shipped with the Kubuno Visual Studio extension, which removes the MSB4240 conflicting-version warning when building a solution.
 - Rust projects now build with `Kubuno.Rust.Sdk` 1.1.2, which fixes the workspace build arguments being passed to cargo as a single argument.
@@ -575,7 +577,8 @@ number at release time, and CI publishes that section as the GitHub Release note
 - Search bar background now comes from the `--color-search-bg` token (unified at `#e9eef6`)
   rather than a hard-coded colour.
 
-[Unreleased]: https://github.com/kubuno/mail/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/kubuno/mail/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/kubuno/mail/releases/tag/v0.1.9
 [0.1.8]: https://github.com/kubuno/mail/releases/tag/v0.1.8
 [0.1.7]: https://github.com/kubuno/mail/releases/tag/v0.1.7
 [0.1.6]: https://github.com/kubuno/mail/releases/tag/v0.1.6
