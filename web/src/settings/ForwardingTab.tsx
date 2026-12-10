@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Plus, Trash2, Check, Copy, Server } from 'lucide-react'
 import { Button, Input, Dropdown, Checkbox } from '@ui'
 import { SettingsRow, RadioGroup } from './SettingsRow'
+import { useMailDemo, DemoNotice } from '../demo'
 import { mailApi, apiErrorMessage, type PopImapSettings } from '../api'
 import {
   loadForwardingPrefs, saveForwardingPrefs, newForwardId,
@@ -129,6 +130,7 @@ function ConnectionInfo({ protocol }: { protocol: 'pop' | 'imap' }) {
 
 export function ForwardingTab() {
   const { t } = useTranslation('mail')
+  const demo = useMailDemo()
   const [prefs, setPrefs] = useState<ForwardingPrefs>(loadForwardingPrefs)
   const [popImap, setPopImap] = useState<PopImapSettings>(INITIAL_POP_IMAP)
   const [saved, setSaved] = useState(false)
@@ -217,6 +219,17 @@ export function ForwardingTab() {
     saveForwardingPrefs(prefs)
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
+  }
+
+  // Demo: forwarding and POP/IMAP access reach outside the instance.
+  if (demo) {
+    return (
+      <div className="max-w-3xl">
+        <DemoNotice>
+          {t("mail_demo_forwarding", { defaultValue: "Forwarding and POP/IMAP access are disabled in the demo: no message can leave it." })}
+        </DemoNotice>
+      </div>
+    )
   }
 
   return (

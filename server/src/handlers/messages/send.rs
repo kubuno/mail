@@ -156,6 +156,12 @@ pub(crate) async fn send_message_inner(
     dto: &SendMailDto,
     sender_override: Option<&str>,
 ) -> Result<serde_json::Value, MailError> {
+    // Demo mode: nothing leaves the instance. The message goes to the sender's
+    // Sent folder and to other demo mailboxes only (see services::demo).
+    if state.settings.demo_mode {
+        return send_demo(state, user_id, dto).await;
+    }
+
     // Envoi PROGRAMMÉ : on stocke comme brouillon planifié ; le worker scheduler
     // l'enverra quand l'heure sera venue. (Voir workers::scheduler_worker.)
     if let Some(when) = dto.scheduled_at {
@@ -299,6 +305,90 @@ pub(crate) async fn send_message_inner(
     crate::services::address_index::upsert(&state.db, user_id, &sent_to, 3).await;
 
     Ok(serde_json::json!({ "message": "Message envoyé" }))
+}
+
+/// Demo-mode send: no SMTP, no outbound queue, no scheduling. The message is
+/// filed in the sender's Sent folder and delivered to the demo mailboxes among
+/// the recipients (if any); every other recipient is dropped.
+async fn send_demo(
+    state: &AppState,
+    user_id: Uuid,
+    dto: &SendMailDto,
+) -> Result<serde_json::Value, MailError> {
+    let account = crate::db::query_as::<EmailAccount>(
+        r#"SELECT id, user_id, name, email_address, kind, mailbox_id,
+                  incoming_protocol,
+                  imap_host, imap_port, imap_security, imap_username,
+                  smtp_host, smtp_port, smtp_security, smtp_username, auth_kind,
+                  is_default, is_active, last_sync_at, last_error,
+                  created_at, updated_at
+           FROM mail.accounts WHERE id = $1 AND user_id = $2"#,
+    )
+    .bind(dto.account_id)
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| MailError::NotFound(format!("Compte {}", dto.account_id)))?;
+
+    // Only the fictional local mailbox may send; anything else is a real account.
+    if account.kind != "local" || account.mailbox_id.is_some() {
+        return Err(MailError::Validation(crate::services::demo::DEMO_DISABLED_MESSAGE.into()));
+    }
+
+    let body_html = crate::services::html_sanitize::sanitize_email_html(&dto.body_html);
+    let message_id = format!("{}@{}", Uuid::new_v4(), crate::services::demo::DEMO_DOMAIN);
+
+    let thread_id = crate::services::sent_copy::store_sent_copy(
+        &state.db, &account, dto, &body_html, &message_id,
+        &state.settings.mail.attachments_dir,
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, account_id = %account.id, "Demo Sent copy failed");
+        MailError::Internal(e)
+    })?;
+    if let Some(requested) = dto.label_ids.as_deref() {
+        apply_sent_labels(&state.db, user_id, thread_id, requested).await;
+    }
+
+    // Reuse the attachment metadata written for the Sent copy.
+    let attachments: serde_json::Value = crate::db::query_scalar::<serde_json::Value>(
+        "SELECT attachments FROM mail.messages WHERE thread_id = $1 AND folder = 'sent' \
+         ORDER BY received_at DESC LIMIT 1",
+    )
+    .bind(thread_id)
+    .fetch_optional(&state.db)
+    .await
+    .unwrap_or(None)
+    .unwrap_or_else(|| serde_json::json!([]));
+
+    let delivered = crate::services::demo::deliver_to_demo_mailboxes(
+        state,
+        user_id,
+        &account.name,
+        &account.email_address,
+        &dto.to_addresses,
+        dto.cc_addresses.as_deref().unwrap_or(&[]),
+        &dto.subject,
+        &body_html,
+        &message_id,
+        &attachments,
+    )
+    .await;
+
+    if let Some(draft_id) = dto.draft_id {
+        let _ = crate::db::query("DELETE FROM mail.drafts WHERE id = $1 AND user_id = $2")
+            .bind(draft_id)
+            .bind(user_id)
+            .execute(&state.db)
+            .await;
+    }
+
+    Ok(serde_json::json!({
+        "message": "Message envoyé (démo : livré uniquement à l'intérieur de la démo)",
+        "demo": true,
+        "delivered_to_demo_mailboxes": delivered,
+    }))
 }
 
 /// Attach the composer-picked labels to the Sent copy's thread. Only labels the

@@ -12,6 +12,7 @@ import { Button, Badge, ConfirmDialog, Input } from '@ui'
 import { useConfirm } from '@kubuno/sdk'
 import { AccountForm } from './AccountForm'
 import { SettingsRow } from './SettingsRow'
+import { useMailDemo, DemoNotice } from '../demo'
 
 // ── Accounts and import tab ───────────────────────────────────────────────────
 //
@@ -33,6 +34,7 @@ function Section({ title, description }: { title: string; description?: string }
 
 export function AccountsTab() {
   const { t, i18n } = useTranslation('mail')
+  const demo = useMailDemo()
   const qc = useQueryClient()
   const [showForm,    setShowForm]    = useState(false)
   const [editAccount, setEditAccount] = useState<EmailAccount | null>(null)
@@ -235,6 +237,7 @@ export function AccountsTab() {
 
   return (
     <div>
+      {demo && <div className="mb-4"><DemoNotice /></div>}
       {oauthNotice && (
         <div
           className={`mb-4 flex items-center gap-2 text-sm px-3 py-2 rounded-lg ${
@@ -291,7 +294,7 @@ export function AccountsTab() {
           defaultValue: 'Connectez un compte IMAP, POP3 ou OAuth (Gmail, Microsoft) pour récupérer son courrier dans Kubuno.',
         })}
       >
-        <Button size="sm" variant="secondary" icon={<Download size={14} />} onClick={openAdd}>
+        <Button size="sm" variant="secondary" icon={<Download size={14} />} onClick={openAdd} disabled={demo}>
           {t('mail_settings_import_action', { defaultValue: 'Importer le courrier et les contacts' })}
         </Button>
       </SettingsRow>
@@ -344,7 +347,7 @@ export function AccountsTab() {
                   </button>
                 )}
                 <button
-                  onClick={() => openEdit(account)}
+                  onClick={() => openEdit(account)} disabled={demo}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-text-secondary hover:bg-surface-2 text-xs font-medium"
                 >
                   <Pencil size={12} />
@@ -590,7 +593,7 @@ export function AccountsTab() {
                     <RefreshCw size={14} className={syncMut.isPending ? 'animate-spin' : ''} />
                   </button>
                   <button
-                    onClick={() => openEdit(account)}
+                    onClick={() => openEdit(account)} disabled={demo}
                     className="px-2 py-1.5 rounded-lg text-text-secondary hover:bg-surface-2 text-xs font-medium"
                   >
                     {t('common_edit')}
@@ -610,7 +613,7 @@ export function AccountsTab() {
       )}
       <div className="pt-3">
         <button
-          onClick={openAdd}
+          onClick={openAdd} disabled={demo}
           className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline"
         >
           <Plus size={14} />

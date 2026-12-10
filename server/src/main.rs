@@ -223,6 +223,12 @@ async fn main() -> Result<()> {
     let http = Client::new();
     register_with_core(&http, &settings).await;
 
+    if settings.demo_mode {
+        tracing::warn!(
+            "DEMO MODE: no external account, no SMTP/IMAP/POP3 listener, no outbound delivery, no sync"
+        );
+    }
+
     // Heartbeat toutes les 30s
     {
         let http2     = http.clone();
@@ -249,7 +255,7 @@ async fn main() -> Result<()> {
     }
 
     // Worker de synchronisation IMAP
-    {
+    if !settings.demo_mode {
         let state2 = Arc::new(state.clone());
         tokio::spawn(async move {
             sync_worker::run(state2).await;
@@ -257,7 +263,7 @@ async fn main() -> Result<()> {
     }
 
     // Worker d'envoi programmé (brouillons avec scheduled_at échu)
-    {
+    if !settings.demo_mode {
         let state3 = Arc::new(state.clone());
         tokio::spawn(async move {
             scheduler_worker::run(state3).await;
@@ -267,7 +273,7 @@ async fn main() -> Result<()> {
     // SMTP/IMAP/POP3 services. Nothing listens until an administrator switches
     // one on in the console: the supervisor reads that configuration and
     // reconciles its listeners with it.
-    {
+    if !settings.demo_mode {
         let db     = state.db.clone();
         let cfg    = settings.clone();
         let client = http.clone();
@@ -278,7 +284,7 @@ async fn main() -> Result<()> {
 
     // Outbound queue worker: delivers queued mail to remote servers with
     // retries and DSNs. Idle until an administrator enables outbound sending.
-    {
+    if !settings.demo_mode {
         let db     = state.db.clone();
         let cfg    = settings.clone();
         let client = http.clone();
@@ -289,7 +295,7 @@ async fn main() -> Result<()> {
 
     // Retention purge: ages Spam and Trash out of the hosted mailboxes. Idle
     // until an administrator sets a delay - both default to "never".
-    {
+    if !settings.demo_mode {
         let db     = state.db.clone();
         let cfg    = settings.clone();
         let client = http.clone();

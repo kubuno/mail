@@ -177,8 +177,13 @@ pub fn build(state: AppState) -> Router {
         .route("/spam/settings",         patch(spam::update_settings))
         .route("/spam/train",            post(spam::train))
         // Settings (renvoie vers la page settings du frontend)
-        .route("/settings",              get(|| async { axum::Json(serde_json::json!({ "module": "mail" })) }))
-        .with_state(state)
+        .route("/settings",              get(|axum::extract::State(s): axum::extract::State<AppState>| async move {
+            axum::Json(serde_json::json!({ "module": "mail", "demo": s.settings.demo_mode }))
+        }))
+        .with_state(state.clone())
         .merge(internal)
+        // Demo mode: refuse every real-account / external operation and prepare
+        // the fictional mailbox. A no-op unless `demo_mode` is set.
+        .layer(middleware::from_fn_with_state(state, crate::services::demo::demo_guard))
         .layer(cors)
 }

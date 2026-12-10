@@ -8,6 +8,10 @@ pub struct Settings {
     pub database: DatabaseSettings,
     pub mail:     MailSettings,
     pub logging:  LoggingSettings,
+    /// Demo mode (env `KUBUNO_DEMO_MODE`, set by the core on a public demo):
+    /// no real account or external connection, fictional local mailboxes.
+    #[serde(default)]
+    pub demo_mode: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +107,12 @@ impl Settings {
         if let Ok(v) = std::env::var("KUBUNO_DB_NAME")         { builder = builder.set_override("database.database", v)?; }
         if let Ok(v) = std::env::var("KUBUNO_DB_PATH")         { builder = builder.set_override("database.path",     v)?; }
         if let Ok(v) = std::env::var("KUBUNO_DB_ENGINE")       { builder = builder.set_override("database.engine",   v)?; }
+
+        // Demo switch handed down by the core (1 / true).
+        if let Ok(v) = std::env::var("KUBUNO_DEMO_MODE") {
+            let on = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+            builder = builder.set_override("demo_mode", on)?;
+        }
 
         builder.build()?.try_deserialize()
     }

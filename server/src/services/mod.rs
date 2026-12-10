@@ -11,6 +11,8 @@ pub mod forwarding;
 pub mod search_query;
 pub mod sent_copy;
 pub mod crypto;
+pub mod demo;
+pub mod demo_data;
 pub mod html_sanitize;
 pub mod imap_service;
 pub mod import_service;
