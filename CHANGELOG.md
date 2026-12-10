@@ -12,6 +12,9 @@ number at release time, and CI publishes that section as the GitHub Release note
 ### Added
 - **Demo mode** (`KUBUNO_DEMO_MODE=1`, set by the core on a public demo). No real mailbox can be connected: creating, editing, testing or synchronising an account, OAuth sign-in, send-as addresses, forwarding, POP/IMAP import, automatic replies, relay and DKIM settings, DNS diagnostics and sender logo lookups are refused with HTTP 403 ("Disabled in the demo"), and the SMTP, IMAP and POP3 services, the outbound queue and the synchronisation workers are not started. Every user gets, on first access, a fictional local mailbox filled with sample data (inbox with unread messages, sent, drafts, spam and trash, labels, threads in French and English, small attachments, all on `example.com`, `example.org` and `demo.example.org`). Messages sent in the demo are delivered only inside it: to the sender's Sent folder and to the inbox of any other demo mailbox among the recipients. The settings screens hide the connection controls and explain why.
 
+### Fixed
+- `build_kbpkg.sh` no longer fails on Windows (Git Bash) with "Système non pris en charge : Windows_NT": the `OS` environment variable that Windows sets is now recognised (as are MINGW/MSYS/Cygwin `uname` values) and maps to the `windows` target.
+
 ## [0.1.9] - 2026-12-10
 
 ### Changed
